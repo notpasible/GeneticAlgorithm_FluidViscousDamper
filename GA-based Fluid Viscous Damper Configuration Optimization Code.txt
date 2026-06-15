@@ -1,0 +1,2372 @@
+import os
+import sys
+import comtypes.client
+import numpy as np
+import pandas as pd
+import time
+import matplotlib
+import matplotlib.pyplot as plt
+import importlib
+from itertools import combinations
+from datetime import timedelta
+import seaborn as sns
+from matplotlib.colors import LinearSegmentedColormap
+
+
+
+#####################################################################################################################
+# Define commonly used functions ------------------------------------------------------------------------------------
+
+def add_row(matrix, row):
+    row = np.array([row], dtype=object)  #wrap into 2D array
+    if matrix.size == 0:  #if empty, return row
+        return row
+    if row.shape[1] != matrix.shape[1]:  #check width
+        raise ValueError("Row length does not match matrix width.")
+
+    return np.vstack([matrix, row])
+
+
+def format_time(seconds):
+    td = timedelta(seconds=seconds)
+    total_seconds = td.total_seconds()
+
+    days = td.days
+    hours = int((total_seconds % 86400) // 3600)
+    minutes = int((total_seconds % 3600) // 60)
+    secs = total_seconds % 60  
+
+    if days > 0:
+        formatted = f"{days}d {hours:02}:{minutes:02}:{secs:05.2f}"
+    else:
+        formatted = f"{hours}:{minutes:02}:{secs:05.2f}"
+
+    return formatted
+
+
+def final_plot(x, y_list, labels, colors, markers, title, ylabel, fname):
+    plt.figure(figsize=(8,6))
+    plt.subplots_adjust(bottom=0.2)
+
+    for y, label, color, marker in zip(y_list, labels, colors, markers):
+        if marker is None:
+            plt.plot(x, y, label=label, color=color, linewidth=1.25)
+        else:
+            plt.plot(x, y, label=label, color=color, linewidth=2,
+                     marker="o", markersize=4, markerfacecolor=color,
+                     markeredgecolor="white", markeredgewidth=0.5)
+
+    plt.xlabel("Generation", fontsize=16)
+    plt.ylabel(ylabel, fontsize=16)
+    plt.title(title, fontsize=20)
+    plt.xlim(0, generations)
+    plt.ylim(min(min(min(y) for y in y_list) * 1.1, 0), max(max(max(y) for y in y_list) * 1.1, max(max(y) for y in y_list) * 0.9))
+    plt.grid(True)
+
+    plt.legend(
+        title="",
+        frameon=False,
+        loc='upper center',
+        bbox_to_anchor=(0.5, -0.15),
+        ncol=2
+    )
+
+    plt.tight_layout()
+    plt.savefig(fname, dpi=1200, bbox_inches="tight")
+    plt.show()
+
+
+def final_plot_cropped(x, y_list, labels, colors, markers, title, ylabel, fname):
+    plt.figure(figsize=(8,6))
+    plt.subplots_adjust(bottom=0.2)
+
+    for y, label, color, marker in zip(y_list, labels, colors, markers):
+        if marker is None:
+            plt.plot(x, y, label=label, color=color, linewidth=1.25)
+        else:
+            plt.plot(x, y, label=label, color=color, linewidth=2,
+                     marker="o", markersize=4, markerfacecolor=color,
+                     markeredgecolor="white", markeredgewidth=0.5)
+
+    plt.xlabel("Generation", fontsize=16)
+    plt.ylabel(ylabel, fontsize=16)
+    plt.title(title, fontsize=20)
+    plt.xlim(0, generations)
+    plt.ylim(min(min(min(y) for y in y_list) * 1.1, min(min(y) for y in y_list) * 0.9), max(max(max(y) for y in y_list) * 1.1, max(max(y) for y in y_list) * 0.9))
+    plt.grid(True)
+
+    plt.legend(
+        title="",
+        frameon=False,
+        loc='upper center',
+        bbox_to_anchor=(0.5, -0.15),
+        ncol=2
+    )
+
+    plt.tight_layout()
+    plt.savefig(fname, dpi=1200, bbox_inches="tight")
+    plt.show()
+
+
+def generate_unique_bitstrings(n, bit_length, p_one):
+    if not (0 <= p_one <= 1):
+        raise ValueError("p_one must be between 0 and 1.")
+
+    if n > 2 ** bit_length:
+        raise ValueError(f"Cannot generate {n} unique bitstrings of length {bit_length}. Maximum is {2 ** bit_length}.")
+
+    unique_set = set()
+    bit_arrays = []
+
+    rng = np.random.default_rng(seed=seed_value)
+
+    while len(bit_arrays) < n:
+	# Each bit is 1 with probability p_one
+        bits = rng.random(bit_length) < p_one  
+        bits = bits.astype(int)  # Convert from bool to int
+        damper_count = np.sum(bits)
+
+        damper_positions = np.random.choice(bit_length, size=damper_count, replace=False, p=bit_probability)
+
+        # Create the solution bit array
+        solution_bits = np.zeros(bit_length, dtype=int)
+        solution_bits[damper_positions] = 1
+
+        bit_str = ''.join(map(str, solution_bits))
+
+        if bit_str not in unique_set:
+            unique_set.add(bit_str)
+            bit_arrays.append(solution_bits)
+
+    return np.array(bit_arrays)
+
+
+def selection_crossover_mating_pool(genes_with_fitness, group_count, reinsertion_offspring, search_history):
+    rng = np.random.default_rng(seed=seed_value)
+
+    shuffled = genes_with_fitness.copy()
+    rng.shuffle(shuffled)
+    group_size = int(population / group_count)
+    groups = np.array_split(shuffled, group_size)
+    sorted_groups = []
+
+    parent_total_fitness = 0
+
+    for group in groups:
+        # Correct sorting per group
+        sorted_group = group[group[:, -1].argsort()[::-1]]
+        sorted_groups.append(sorted_group)
+
+    parent_genes = []
+
+    for sorted_group in sorted_groups:
+        top_2_rows = sorted_group[:2]  # Top 2 rows from the sorted group
+        parent_genes.extend(top_2_rows)  # Append them to the parents list
+
+    # Convert the parents list into a NumPy array (8 x bit_length)
+    parent_genes = np.array(parent_genes)
+
+
+    offspring_array = []
+    solution_list_crossover = set()
+    solution_list = search_history[:, 3]
+    i = 1
+    j = 0
+
+    while i <= reinsertion_offspring:
+
+        attempts = 0
+        max_attempts = 50
+        # Randomly select two distinct parents, ensuring they are not identical
+        while True:
+            parent_indices = rng.choice(parent_genes.shape[0], 2, replace=False)
+            parent1_bits = parent_genes[parent_indices[0], :-1].astype(int)
+            parent2_bits = parent_genes[parent_indices[1], :-1].astype(int)
+            parent1_fitness = parent_genes[parent_indices[0], -1]
+            parent2_fitness = parent_genes[parent_indices[1], -1]
+
+            parent1_string = ''.join(map(str, parent1_bits))
+            parent1_code = str(np.base_repr(int(parent1_string, 2), base=36))
+
+            parent2_string = ''.join(map(str, parent2_bits))
+            parent2_code = str(np.base_repr(int(parent2_string, 2), base=36))
+
+            if not np.array_equal(parent1_bits, parent2_bits):
+                break  # success, parents are different
+
+            attempts += 1
+            if attempts >= max_attempts:
+                # Fallback: inject randomness for diversity
+                parent2_bits = rng.integers(0, 2, size=bit_length)
+                parent2_fitness = 0.0  # or assign a nominal fitness
+                print("[INFO] Population converged. Injecting random parent to restore diversity.")
+                break
+
+        # Generate a random N-bit binary mask using 0s and 1s
+        mask = rng.integers(0, 2, size=bit_length)
+
+        # Apply uniform crossover
+        offspring_bits = np.where(mask == 0, parent1_bits, parent2_bits)
+
+        chromosome = ''.join(map(str, offspring_bits))
+
+        if always_unique_offsprings == True:
+            if (chromosome not in solution_list) and (chromosome not in solution_list_crossover):
+                # Append to the offspring list
+                offspring_array.append(offspring_bits)
+                solution_list_crossover.add(chromosome)
+                parent_total_fitness = parent_total_fitness + parent1_fitness + parent2_fitness
+                i = i + 1
+                j = j + 2
+        else:
+            if (chromosome not in solution_list) and (chromosome not in solution_list_crossover):
+                # Append to the offspring list
+                solution_list_crossover.add(chromosome)
+
+            parent_total_fitness = parent_total_fitness + parent1_fitness + parent2_fitness
+            offspring_array.append(offspring_bits)
+            i = i + 1
+            j = j + 2
+
+    offspring_pool = np.vstack(offspring_array)
+    selected_offspring = offspring_pool
+    parent_average_fitness = parent_total_fitness / j
+
+    return selected_offspring, solution_list_crossover, parent_average_fitness
+
+
+def selection_crossover_tourney(genes_with_fitness, tourney_size, reinsertion_offspring, search_history):
+
+    rng = np.random.default_rng(seed=seed_value)
+
+    # Handle empty search_history
+    try:
+        existing_solutions = set(search_history[:, 3].astype(str).tolist())
+    except Exception:
+        # If search_history is empty or shaped unexpectedly, treat as empty set
+        existing_solutions = set()
+
+    solution_list_crossover = set()    # offspring generated in this generation (binary strings)
+    offspring_bits_list = []           # collect offspring bit arrays
+
+    parent_offspring_array = np.empty((reinsertion_offspring, 8), dtype=object)
+
+    parent_total_fitness = 0.0
+    parent_pair_count = 0  # will count parents added (2 per offspring)
+
+    pop_n = genes_with_fitness.shape[0]
+    # safe tournament sampling: if tourney_size > pop_n, allow replacement
+    replace_for_choice = False if tourney_size <= pop_n else True
+
+    # helper: tournament select (returns the selected row)
+    def tournament_winner(rng_local):
+        # choose indices (may repeat if replace_for_choice is True)
+        idx = rng_local.choice(pop_n, size=min(tourney_size, pop_n) if not replace_for_choice else tourney_size,
+                                replace=replace_for_choice)
+        group = genes_with_fitness[idx]
+        # sort by fitness (last column), descending -> best is last element after sort
+        # ensure numeric compare: cast fitness to float
+        fitness_col = group[:, -1].astype(float)
+        winner_idx_in_group = np.argmax(fitness_col)  # index within group of best
+        return group[winner_idx_in_group]
+
+    bit_length_local = genes_with_fitness.shape[1] - 1  # number of gene bits (all cols except fitness)
+
+    row_idx = 0
+    # Loop until we have reinsertion_offspring unique children
+    while len(offspring_bits_list) < reinsertion_offspring:
+        # Select Parent 1 by tournament
+        winner1 = tournament_winner(rng)
+        parent1_bits = winner1[:-1].astype(int)
+        parent1_fitness = float(winner1[-1])
+        parent1_string = ''.join(map(str, parent1_bits))
+        parent1_code = str(np.base_repr(int(parent1_string, 2), base=36))
+
+        # Select Parent 2 by independent tournament; redraw tournaments until Parent2 != Parent1 (Option X)
+        attempts_parent2 = 0
+        while True:
+            attempts_parent2 += 1
+            winner2 = tournament_winner(rng)
+            parent2_bits = winner2[:-1].astype(int)
+            parent2_fitness = float(winner2[-1])
+            parent2_string = ''.join(map(str, parent2_bits))
+            parent2_code = str(np.base_repr(int(parent2_string, 2), base=36))
+
+            if parent2_string != parent1_string:
+                break
+            # If identical, simply redraw another tournament. Loop continues.
+
+            # Safety guard (extreme convergence): after many failed redraws, accept second-best within same tournament
+            if attempts_parent2 > population*tourney_size:
+                # try to pick second-best from current winner2 tournament group if possible:
+                # build the group again deterministically and pick second best
+                # (this is rare; mainly to avoid infinite loops)
+                idx_try = rng.choice(pop_n, size=min(tourney_size, pop_n) if not replace_for_choice else tourney_size,
+                                     replace=replace_for_choice)
+                group_try = genes_with_fitness[idx_try]
+                fitness_try = group_try[:, -1].astype(float)
+                order = np.argsort(fitness_try)[::-1]  # descending
+                if order.size > 1:
+                    second = group_try[order[1]]
+                    parent2_bits = second[:-1].astype(int)
+                    parent2_fitness = float(second[-1])
+                    parent2_string = ''.join(map(str, parent2_bits))
+                    parent2_code = str(np.base_repr(int(parent2_string, 2), base=36))
+                    if parent2_string != parent1_string:
+                        break
+                # otherwise continue redrawing tournaments
+
+        # Perform uniform crossover (random mask)
+        mask = rng.integers(0, 2, size=bit_length_local)
+        offspring_bits = np.where(mask == 0, parent1_bits, parent2_bits)
+        offspring_string = ''.join(map(str, offspring_bits))
+        offspring_code = str(np.base_repr(int(offspring_string, 2), base=36))
+
+        # If uniqueness is required, ensure offspring is not in history and not in this generation
+        # If not unique, we will retry by continuing the loop (the parents will be redrawn next iteration)
+        if always_unique_offsprings:
+            if (offspring_string in existing_solutions) or (offspring_string in solution_list_crossover):
+                # duplicate -> discard and continue (redraw parents next outer loop)
+                # do not increment anything; simply continue
+                continue
+            # else unique: accept
+        else:
+            # even if duplicates are allowed, avoid duplicating within this generation set (keeps selection cleaner)
+            if offspring_string in solution_list_crossover:
+                continue
+
+        # Accept offspring
+        offspring_bits_list.append(offspring_bits)
+        solution_list_crossover.add(offspring_string)
+
+        # Log parent info into parent_offspring_array (cols 0,1,3,4)
+        parent_offspring_array[row_idx, 0] = parent1_code
+        parent_offspring_array[row_idx, 1] = parent2_code
+        parent_offspring_array[row_idx, 3] = parent1_fitness
+        parent_offspring_array[row_idx, 4] = parent2_fitness
+        row_idx += 1
+
+        # Accumulate parent fitness (we count both parents per offspring)
+        parent_total_fitness += parent1_fitness + parent2_fitness
+        parent_pair_count += 2  # two parents added for this offspring
+
+    # Build selected_offspring array: shape (reinsertion_offspring, bit_length_local)
+    if len(offspring_bits_list) > 0:
+        selected_offspring = np.vstack(offspring_bits_list).astype(int)
+    else:
+        # safe empty array
+        selected_offspring = np.empty((0, bit_length_local), dtype=int)
+
+    parent_average_fitness = float(parent_total_fitness / parent_pair_count) if parent_pair_count > 0 else 0.0
+
+    return selected_offspring, solution_list_crossover, parent_average_fitness, parent_offspring_array
+
+
+def mutation(offspring_array, mutation_rate, parent_offspring_array):
+    rng = np.random.default_rng(seed=seed_value_offspring)
+
+    n_individuals, bit_length = offspring_array.shape
+    total_bits = n_individuals * bit_length
+    n_mutations = int(mutation_rate * total_bits)
+
+    # Randomly choose `n_mutations` flat indices
+    mutation_indices = rng.choice(total_bits, n_mutations, replace=False)
+
+    # Convert flat indices to 2D indices
+    row_indices, col_indices = np.unravel_index(mutation_indices, (n_individuals, bit_length))
+
+    # Apply mutation (bit flip)
+    for row, col in zip(row_indices, col_indices):
+        offspring_array[row, col] ^= 1  # XOR with 1 flips the bit
+
+    solution_list_mutations = set()
+    for bits in offspring_array:
+        chromosome = ''.join(map(str, bits))
+        solution_list_mutations.add(chromosome)
+
+    for row_idx, bits in enumerate(offspring_array):
+        mutated_chromosome = ''.join(map(str, bits))
+        mutated_chromosome_code = str(np.base_repr(int(mutated_chromosome, 2), base=36))
+        parent_offspring_array[row_idx, 2] = mutated_chromosome_code  # store mutated offspring code
+
+    return offspring_array, solution_list_mutations, parent_offspring_array
+
+
+def generate_random_immigrants(reinsertion_immigrant, bit_length, p_one, solution_list_mutations):
+    solution_list_immigrants = set()
+    solution_list = search_history[:, 3]
+    i = 1
+
+    rng = np.random.default_rng(seed=seed_value)
+
+    if not (0 <= p_one <= 1):
+        raise ValueError("p_one must be between 0 and 1.")
+
+    if reinsertion_immigrant > 2 ** bit_length:
+        raise ValueError(f"Cannot generate {reinsertion_immigrant} unique bitstrings of length {bit_length}. Maximum is {2 ** bit_length}.")
+
+    random_immigrants = []
+    j = 1
+    while i <= reinsertion_immigrant:
+        bits = rng.random(bit_length) < p_one  # Each bit is 1 with probability p_one
+        bits = bits.astype(int)  # Convert from bool to int
+        damper_count = np.sum(bits)
+
+        damper_positions = np.random.choice(bit_length, size=damper_count, replace=False, p=bit_probability)
+
+        # Create the solution bit array
+        solution_bits = np.zeros(bit_length, dtype=int)
+        solution_bits[damper_positions] = 1
+        bit_str = ''.join(map(str, solution_bits))
+        chromosome_code = str(np.base_repr(int(bit_str, 2), base=36))
+
+        if always_unique_immigrants == True:
+            if (bit_str not in solution_list) and (bit_str not in solution_list_mutations) and (bit_str not in solution_list_immigrants):
+                solution_list_immigrants.add(bit_str)
+                random_immigrants.append(solution_bits)
+
+
+                i = i + 1
+                j = 0
+            else:
+                j = j+1
+
+        else:
+            if (bit_str not in solution_list) and (bit_str not in solution_list_mutations) and (bit_str not in solution_list_immigrants):
+                solution_list_immigrants.add(bit_str)
+                j = 0
+
+            else:
+                j = j+1
+            random_immigrants.append(solution_bits)
+            i = i + 1
+
+    return np.array(random_immigrants)
+
+
+def reinsertion(genes_with_floats, offspring_array, reinsertion_parent, random_immigrants):
+    # Step 1: Sort the previous generation by fitness (last column)
+    sorted_genes = genes_with_floats[genes_with_floats[:, -1].argsort()[::-1]]
+
+    # Step 1A: Select unique chromosomes for elitism
+    unique_elites = []
+    seen = set()
+
+    for row in sorted_genes:
+        chromo_str = ''.join(row[:-1].astype(int).astype(str))
+        if chromo_str not in seen:
+            unique_elites.append(row)
+            seen.add(chromo_str)
+        if len(unique_elites) == reinsertion_parent:
+            break
+
+    # Convert selected unique elites to numpy
+    if reinsertion_parent > 0:
+        best_parents_with_fitness = np.array(unique_elites)
+        best_parents = best_parents_with_fitness[:, :-1]
+    else:
+        best_parents = np.empty((0, bit_length), dtype=int)
+
+    # Step 2: Combine the best parents, mutated offspring, and random immigrants
+    next_population = np.vstack((best_parents, offspring_array, random_immigrants))  # Exclude fitness column
+
+    return next_population
+
+
+def population_hamming_diversity(population):
+
+    def hamming_distance(c1, c2):
+        return np.sum(c1 != c2)
+
+    N = len(population)
+    if N < 2:
+        return 0
+    # Compute all pairwise distances
+    distances = [hamming_distance(population[i], population[j])
+                 for i, j in combinations(range(N), 2)]
+    max_distance = np.max(distances)
+    min_distance = np.min(distances)
+    avg_distance = np.mean(distances)
+
+    # Normalize by chromosome length
+    max_distance_norm = max_distance / bit_length
+    min_distance_norm = min_distance / bit_length
+    avg_distance_norm = avg_distance / bit_length
+
+    return max_distance_norm, min_distance_norm, avg_distance_norm
+
+
+def entropy(genes):
+    # genes: (population_size, bit_length)
+    genes = genes.astype(float)
+    probability = np.mean(genes, axis=0)  # probability of '1' at each bit position
+
+    probability = np.asarray(probability, dtype=float)
+    probability = np.clip(probability, 1e-9, 1 - 1e-9)
+
+    entropy_genes = -(probability * np.log2(probability) + (1 - probability) * np.log2(1 - probability))
+    entropy_population = np.mean(entropy_genes)
+
+    return entropy_population
+
+def decay_exponential(x, xcontrol, k):
+    n = x/xcontrol
+    a = np.exp(-k * n)
+    b = np.exp(-k * 1)
+    score = (a - b)/(1 - b)
+
+    return score
+
+
+def decay_sigmoid(x, xtarget, k):
+    a = x/xtarget
+
+    #Mapped to score = (1,0] for a = [0,1]
+    score = ((1.0 / (1.0 + np.exp(k*(a - 1)))) - 0.5) * 2
+
+    return score
+
+
+def extract_storey_index(name):
+    """Assumes storey names are Story1, Story2, ...; returns integer index."""
+    digits = ''.join(filter(str.isdigit, str(name)))
+    return int(digits) if digits else -1
+
+
+def extract_analysis_results(SapModel, load_case_list, joint_storey_data):
+    t0 = time.time()
+
+    # 1) DRIFT EXTRACTION ---------------------------------------------
+
+    SapModel.Results.Setup.DeselectAllCasesAndCombosForOutput()
+    SapModel.SelectObj.Group("JOINT-ACC")
+
+    for lc in load_case_list:
+        SapModel.Results.Setup.SetCaseSelectedForOutput(lc)
+
+    drift_solution = SapModel.Results.JointDrifts()
+
+    SapModel.SelectObj.ClearSelection()
+
+    ret = SapModel.SelectObj.Group("JOINT-ACC")
+
+    shear_solution = SapModel.Results.SectionCutAnalysis()
+
+    acc_solution = SapModel.Results.JointAccAbs("JOINT-ACC", 2)
+
+    ret = SapModel.SelectObj.ClearSelection()
+
+    selected_indices_drift = [1, 3, 4, 9, 10]
+    column_names_drift = ["Storey", "Joint", "Load Case", "X", "Y"]
+
+    df_drift = pd.DataFrame([drift_solution[i] for i in selected_indices_drift]).T
+    df_drift.columns = column_names_drift
+    df_drift["X"] = pd.to_numeric(df_drift["X"], errors="coerce").abs()
+    df_drift["Y"] = pd.to_numeric(df_drift["Y"], errors="coerce").abs()
+
+    df_drift_X = df_drift[["Storey", "Load Case", "X"]].rename(columns={"X": "Drift"})
+    df_drift_Y = df_drift[["Storey", "Load Case", "Y"]].rename(columns={"Y": "Drift"})
+
+    df_drift_X_max = df_drift_X.groupby(["Storey", "Load Case"], as_index=False)["Drift"].max()
+    df_drift_Y_max = df_drift_Y.groupby(["Storey", "Load Case"], as_index=False)["Drift"].max()
+
+    pivot_drift_X = df_drift_X_max.pivot(index="Load Case", columns="Storey", values="Drift")
+    pivot_drift_Y = df_drift_Y_max.pivot(index="Load Case", columns="Storey", values="Drift")
+
+    storey_order = sorted(pivot_drift_X.columns, key=lambda s: int(''.join(filter(str.isdigit, s))))
+    pivot_drift_X = pivot_drift_X[storey_order]
+    pivot_drift_Y = pivot_drift_Y[storey_order]
+
+    drift_arrays_x = pivot_drift_X.to_numpy().reshape(pivot_drift_X.shape[0], pivot_drift_X.shape[1], 1)
+    drift_arrays_y = pivot_drift_Y.to_numpy().reshape(pivot_drift_Y.shape[0], pivot_drift_Y.shape[1], 1)
+
+
+    # 2) STOREY SHEAR ---------------------------------------------
+
+    selected_indices_shear = [1, 2, 3, 5, 6]
+    column_names_shear = ["Storey", "Load Case", "Step Type", "Fx", "Fy"]
+
+    df_shear = pd.DataFrame([shear_solution[i] for i in selected_indices_shear]).T
+    df_shear.columns = column_names_shear
+    df_shear["Fx"] = pd.to_numeric(df_shear["Fx"], errors="coerce").abs()
+    df_shear["Fy"] = pd.to_numeric(df_shear["Fy"], errors="coerce").abs()
+
+    df_shear_X = df_shear[["Storey", "Load Case", "Fx"]].rename(columns={"Fx": "Storey Shear"})
+    df_shear_Y = df_shear[["Storey", "Load Case", "Fy"]].rename(columns={"Fy": "Storey Shear"})
+
+    df_shear_X_max = df_shear_X.groupby(["Storey", "Load Case"], as_index=False)["Storey Shear"].max()
+    df_shear_Y_max = df_shear_Y.groupby(["Storey", "Load Case"], as_index=False)["Storey Shear"].max()
+
+    pivot_shear_X = df_shear_X_max.pivot(index="Load Case", columns="Storey", values="Storey Shear")
+    pivot_shear_Y = df_shear_Y_max.pivot(index="Load Case", columns="Storey", values="Storey Shear")
+
+    pivot_shear_X = pivot_shear_X[storey_order]
+    pivot_shear_Y = pivot_shear_Y[storey_order]
+
+
+    storey_shear_x_level = pivot_shear_X.to_numpy().reshape(pivot_shear_X.shape[0], pivot_shear_X.shape[1], 1)
+    storey_shear_y_level = pivot_shear_Y.to_numpy().reshape(pivot_shear_Y.shape[0], pivot_shear_Y.shape[1], 1)
+
+    last_storey_shear_x = storey_shear_x_level[:, -1:, :]
+    last_storey_shear_y = storey_shear_y_level[:, -1:, :]
+
+    # Compute per-storey shear (signed)
+    shear_arrays_x = storey_shear_x_level[:, :-1, :] - storey_shear_x_level[:, 1:, :]
+    shear_arrays_y = storey_shear_y_level[:, :-1, :] - storey_shear_y_level[:, 1:, :]
+
+    # Add the last storey’s base shear (bottom story)
+    shear_arrays_x = np.concatenate((shear_arrays_x, last_storey_shear_x), axis=1)
+    shear_arrays_y = np.concatenate((shear_arrays_y, last_storey_shear_y), axis=1)
+
+
+    # 3) ACCELERATION ---------------------------------------------
+
+    selected_indices_acc = [2, 3, 6, 7]
+    column_names_acc = ["Joint", "Load Case", "X", "Y"]
+
+    df_acc = pd.DataFrame([acc_solution[i] for i in selected_indices_acc]).T
+    df_acc.columns = column_names_acc
+    df_acc["X"] = pd.to_numeric(df_acc["X"], errors="coerce").abs()
+    df_acc["Y"] = pd.to_numeric(df_acc["Y"], errors="coerce").abs()
+
+    df_acc = pd.merge(df_acc, joint_storey_data, on="Joint", how="left")
+
+    df_acc_X = df_acc[["Storey", "Load Case", "X"]].rename(columns={"X": "Acceleration"})
+    df_acc_Y = df_acc[["Storey", "Load Case", "Y"]].rename(columns={"Y": "Acceleration"})
+
+    df_acc_X_max = df_acc_X.groupby(["Storey", "Load Case"], as_index=False)["Acceleration"].max()
+    df_acc_Y_max = df_acc_Y.groupby(["Storey", "Load Case"], as_index=False)["Acceleration"].max()
+
+    pivot_acc_X = df_acc_X_max.pivot(index="Load Case", columns="Storey", values="Acceleration")
+    pivot_acc_Y = df_acc_Y_max.pivot(index="Load Case", columns="Storey", values="Acceleration")
+
+    pivot_acc_X = pivot_acc_X[storey_order]
+    pivot_acc_Y = pivot_acc_Y[storey_order]
+
+    # [GM a1 a2 a3]
+    acc_arrays_x = pivot_acc_X.to_numpy().reshape(pivot_acc_X.shape[0], pivot_acc_X.shape[1], 1)
+    acc_arrays_y = pivot_acc_Y.to_numpy().reshape(pivot_acc_Y.shape[0], pivot_acc_Y.shape[1], 1)
+
+    return (storey_order,
+            drift_arrays_x, drift_arrays_y,
+            shear_arrays_x, shear_arrays_y,
+            acc_arrays_x, acc_arrays_y)
+
+
+def compute_damper_quantity(bits):
+    # Total X/Y dampers
+    damper_x_total = np.sum(bits[x_damper_mask])
+    damper_y_total = np.sum(bits[y_damper_mask])
+    damper_total   = damper_x_total + damper_y_total
+
+    # Per-storey counts
+    x_storey = []
+    y_storey = []
+
+    for k in range(nstoreys):
+        mask_k = storey_masks[k]
+
+        x_storey.append(np.sum(bits[mask_k & x_damper_mask]))
+        y_storey.append(np.sum(bits[mask_k & y_damper_mask]))
+
+    # return row: [i, j, X_total, Y_total, total, x1..xN, y1..yN]
+    return np.array(
+        [i, j, damper_x_total, damper_y_total, damper_total]
+        + x_storey
+        + y_storey,
+        dtype=float
+    )
+
+
+#####################################################################################################################
+# Start an instance of ETABS ---------------------------------------------------------------------------------------
+
+time_algo_start = time.time()
+
+# set the following flag to True to attach to an existing instance of the program
+# otherwise a new instance of the program will be started
+AttachToInstance = False
+
+# set the following flag to True to manually specify the path to ETABS.exe
+# this allows for a connection to a version of ETABS other than the latest installation
+# otherwise the latest installed version of ETABS will be launched
+SpecifyPath = True
+
+# if the above flag is set to True, specify the path to ETABS below
+ProgramPath = R'D:\PROGRAMS\ETABS 22.7.0\ETABS.exe'
+
+# full path to the model
+# set it to the desired path of your model
+APIPath = R'D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR'
+if not os.path.exists(APIPath):
+    try:
+        os.makedirs(APIPath)
+    except OSError:
+        pass
+ModelPath = APIPath + os.sep + 'CE 300_IRREGULAR 3-ST_0-0.edb'
+
+# create API helper object
+helper = comtypes.client.CreateObject('ETABSv1.Helper')
+helper = helper.QueryInterface(comtypes.gen.ETABSv1.cHelper)
+
+if AttachToInstance:
+    # attach to a running instance of ETABS
+    try:
+        # get the active ETABS object
+        myETABSObject = helper.GetObject("CSI.ETABS.API.ETABSObject")
+    except (OSError, comtypes.COMError):
+        print("No running instance of the program found or failed to attach.")
+        sys.exit(-1)
+else:
+    if SpecifyPath:
+        try:
+            # 'create an instance of the ETABS object from the specified path
+            myETABSObject = helper.CreateObject(ProgramPath)
+        except (OSError, comtypes.COMError):
+            print("Cannot start a new instance of the program from " + ProgramPath)
+            sys.exit(-1)
+    else:
+        try:
+            # create an instance of the ETABS object from the latest installed ETABS
+            myETABSObject = helper.CreateObjectProgID("CSI.ETABS.API.ETABSObject")
+        except (OSError, comtypes.COMError):
+            print("Cannot start a new instance of the program.")
+            sys.exit(-1)
+
+    # start ETABS application
+    myETABSObject.ApplicationStart()
+
+# create SapModel object
+SapModel = myETABSObject.SapModel
+
+# initialize model
+SapModel.InitializeNewModel()
+
+# Open and save the model
+SapModel.File.OpenFile(ModelPath)
+
+start = time.time()
+
+################################################################################################################
+# Retrieve all joint information ------------------------------------------------------------------------------
+joint_all = SapModel.PointObj.GetAllPoints()
+
+# Define the indices and related column names for joint coordinates
+indexes = [1, 2, 3, 4]
+related_column_names = ["Joint", "X", "Y", "Z"]
+
+# Prepare the joint data by selecting the relevant columns
+prepared_joint_data = [joint_all[i] for i in indexes]
+
+# Convert the joint data to a pandas DataFrame and transpose it
+joint_data = pd.DataFrame(prepared_joint_data).T
+joint_data.columns = related_column_names  # Display the joint data print(joint_data)
+
+
+NumberNames = 0
+MyName = []
+MyLabel = []
+MyStory = []
+
+joint_storey = SapModel.PointObj.GetLabelNameList(NumberNames, MyName, MyLabel, MyStory)
+
+# Define the indices and related column names for joint coordinates
+joint_storey_index = [1, 3]
+column_names_joint_storey = ["Joint", "Storey"]
+
+# Prepare the joint data by selecting the relevant columns
+prepared_joint_storey_data = [joint_storey[i] for i in joint_storey_index]
+
+# Convert the joint data to a pandas DataFrame and transpose it
+joint_storey_data = pd.DataFrame(prepared_joint_storey_data).T
+joint_storey_data.columns = column_names_joint_storey  # Display the joint data print(joint_data)
+
+# Build DataFrame (ETABS fills arrays internally)
+df_joints = pd.DataFrame({
+    "JointName": MyName,
+    "Label": MyLabel,
+    "Story": MyStory
+})
+
+# Optional: clean and sort
+df_joints["Story"] = df_joints["Story"].astype(str)
+df_joints = df_joints.sort_values("Story").reset_index(drop=True)
+
+jc = joint_data.to_numpy().astype(float)
+
+
+
+#####################################################################################################################
+# Run Analysis for Baseline model -----------------------------------------------------------------------------------
+
+ret = SapModel.Analyze.RunAnalysis()
+if ret != 0:
+    raise Exception(f"Analysis failed. Return code: {ret}")
+print("Analysis completed.")
+
+# Define the name of the link property you want to assign
+LinkPropertyName = "FVD"  # replace with your actual link property name
+
+
+main_directory = r"D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR"
+allele_joint_connection_file = os.path.join(main_directory, 'ALELLE JOINT CONNECTIONS_IRREGULAR 3-ST.txt')
+aj = np.loadtxt(allele_joint_connection_file).astype(int)
+
+alleles = np.zeros((aj.shape[0], 9))
+
+for i in range(aj.shape[0]):
+    alleles[i, :] = np.array([
+        [i + 1, aj[i, 1], jc[jc[:, 0] == aj[i, 1], 1][0], jc[jc[:, 0] == aj[i, 1], 2][0],
+         jc[jc[:, 0] == aj[i, 1], 3][0], aj[i, 2], jc[jc[:, 0] == aj[i, 2], 1][0], jc[jc[:, 0] == aj[i, 2], 2][0],
+         jc[jc[:, 0] == aj[i, 2], 3][0]],
+    ])
+
+
+######################################################################################################################
+# Genetic Algorithm Parameters ------------------------------------------------------------------------------------
+
+always_unique_offsprings = False #Set if all offsprings should be unique/unexplored yet
+always_unique_immigrants = True #Set if all random immigrants should be unique/unexplored yet
+seed_value = 42
+seed_value_offspring = None
+heuristic_guide = False     #Storey and Directional weight guide solution search
+
+generations = 50
+population = 30
+crossover_rate = 0.75
+carryover_rate = 0.15
+immigrant_rate = 1 - crossover_rate - carryover_rate
+mutation_rate = 0.05
+tourney_groups = 10
+tourney_size = 3                                            #int(population / tourney_groups)
+reinsertion_offspring = int(crossover_rate * population)
+reinsertion_parent = int(carryover_rate * population)
+reinsertion_immigrant = int(population - reinsertion_offspring - reinsertion_parent)
+bit_length = aj.shape[0]
+initial_damper_density = 0.50
+
+
+# Initialize matrix for analysis outputs
+analysis_results = np.zeros((0, 4), dtype = float)
+new_row = np.zeros((1,4), dtype = float)
+
+####################################################################################################################
+# Load Cases / Ground Motions ------------------------------------------------------------------------------------
+
+load_case_list = ["BSE-2 CHI-CHI", "BSE-2 CHUETSU-OKI SANJO SHINBORI",
+                  "BSE-2 EL MAYOR CUCAPAH EL CENTRO MEDADOWS UNION SCHOOL", "BSE-2 IRPINIA STURNO",
+                  "BSE-2 KOBE TAKARAZUKA", "BSE-2 L'AQUILA PARKING",
+                  "BSE-2 LOMA PRIETA GILROY ARRAY #3", "BSE-2 LOMA PRIETA SARATOGA ALOHA AVE",
+                  "BSE-2 NIIGATA", "BSE-2 NORTHRIDGE ARLETA - NORDHOFF FIRE STA",
+                  "BSE-2 NORTHRIDGE SYLMAR CONVERTER STA EAST"]
+
+####################################################################################################################
+# Weight Coefficients ------------------------------------------------------------------------------------
+
+weight_ground_motion = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+
+# Directional weight (relative)
+# Input to manually define directional weights, else leave to use drift results in determining these parameters
+# wx = 1
+# wy = 4
+wz = 1
+
+# Fitness Function Parameters
+# Component Weight
+w_damper = 90 # Damper Quantity
+w_drift = 30  # Drift
+w_storey_shear = 5  # Storey Shear
+w_acceleration = 5  # Acceleration
+
+k_damper = 8                #User choice: use with exponential decay function
+k_drift = 2                 #User choice: use with sigmoid function
+k_storey_shear = 2          #User choice: use with sigmoid function
+k_acc = 2                   #User choice: use with sigmoid function
+
+
+#####################################################################################################################
+# Drift Limits ----------------------------------------------------------------------------------------------------
+allowable_drift_x = 0.03
+allowable_drift_y = 0.03
+
+unreliable_drift_x = 0.045
+unreliable_drift_y = 0.045
+
+#####################################################################################################################
+# Extract baseline values for drift, shear, and acceleration -------------------------------------------------------
+
+baseline_results = extract_analysis_results(SapModel, load_case_list, joint_storey_data)
+
+baseline_drift_x = np.max(baseline_results[1], axis=0)
+baseline_drift_y = np.max(baseline_results[2], axis=0)
+baseline_storey_shear_x = np.max(baseline_results[3], axis=0)
+baseline_storey_shear_y = np.max(baseline_results[4], axis=0)
+baseline_acc_x = np.max(baseline_results[5], axis=0)
+baseline_acc_y = np.max(baseline_results[6], axis=0)
+
+baseline_drift = 0.03
+baseline_drift_x_plot = np.max(baseline_drift_x)
+baseline_drift_y_plot = np.max(baseline_drift_y)
+baseline_storey_shear_x_plot = np.max(baseline_results[3])
+baseline_storey_shear_y_plot = np.max(baseline_results[4])
+baseline_acc_x_plot = np.max(baseline_results[5])
+baseline_acc_y_plot = np.max(baseline_results[6])
+
+
+# Compute absolute magnitudes (optional)
+storey_shear_magnitude_x = np.abs(baseline_storey_shear_x.flatten())
+storey_shear_magnitude_y = np.abs(baseline_storey_shear_y.flatten())
+
+
+#####################################################################################################################
+# Compute directional weights for each structural response/parameter -----------------------------------------------
+
+fitness_weight_drift_x = baseline_drift_x ** 4
+fitness_weight_drift_x = fitness_weight_drift_x / np.sum(fitness_weight_drift_x)
+fitness_weight_drift_y = baseline_drift_y ** 4
+fitness_weight_drift_y = fitness_weight_drift_y / np.sum(fitness_weight_drift_y)
+
+fitness_weight_storey_shear_x = storey_shear_magnitude_x ** 2
+fitness_weight_storey_shear_x = fitness_weight_storey_shear_x / np.sum(fitness_weight_storey_shear_x)
+fitness_weight_storey_shear_y = storey_shear_magnitude_y ** 2
+fitness_weight_storey_shear_y = fitness_weight_storey_shear_y / np.sum(fitness_weight_storey_shear_y)
+
+fitness_weight_acc_x = baseline_acc_x ** 2
+fitness_weight_acc_x = fitness_weight_acc_x / np.sum(fitness_weight_acc_x)
+fitness_weight_acc_y = baseline_acc_y ** 2
+fitness_weight_acc_y = fitness_weight_acc_y / np.sum(fitness_weight_acc_y)
+
+max_drift_x = np.max(baseline_drift_x)
+max_drift_y = np.max(baseline_drift_y)
+norm_weight = min(max_drift_x, max_drift_y)
+
+fitness_wx = (max_drift_x / norm_weight) ** 2
+fitness_wy = (max_drift_y / norm_weight) ** 2
+
+if heuristic_guide == True:
+    weight_drift_x = fitness_weight_drift_x
+    weight_drift_y = fitness_weight_drift_y
+
+    weight_storey_shear_x = fitness_weight_storey_shear_x
+    weight_storey_shear_y = fitness_weight_storey_shear_y
+
+    weight_acc_x = fitness_weight_acc_x
+    weight_acc_y = fitness_weight_acc_y
+
+    wx = fitness_wx
+    wy = fitness_wy
+else:
+    weight_drift_x = np.ones_like(baseline_drift_x)
+    weight_drift_y = np.ones_like(baseline_drift_y)
+    weight_storey_shear_x = np.ones_like(baseline_storey_shear_x)
+    weight_storey_shear_y = np.ones_like(baseline_storey_shear_y)
+    weight_acc_x = np.ones_like(baseline_acc_x)
+    weight_acc_y = np.ones_like(baseline_acc_y)
+
+    wx = 1
+    wy = 1
+
+
+
+#####################################################################################################################
+# Import requisite text files -------------------------------------------------------------------------------------
+
+alelle_storey_direction_file = os.path.join(main_directory, "ALELLE STOREY AND DIRECTION_IRREGULAR 3-ST.txt")
+alelle_storey_direction = np.loadtxt(alelle_storey_direction_file, dtype=object, delimiter='\t')
+
+score_alelle = alelle_storey_direction[:, 0].astype(int)
+score_storey = alelle_storey_direction[:, 1].astype(int)
+score_direction = alelle_storey_direction[:, 2].astype(str)
+
+damper_total_x = np.sum(np.char.upper(score_direction.astype(str)) == "X")
+damper_total_y = np.sum(np.char.upper(score_direction.astype(str)) == "Y")
+
+storey_weights = np.zeros(bit_length)
+direction_weights = np.zeros(bit_length)
+combined_weights = np.zeros(bit_length)
+
+if heuristic_guide == True:
+    score_weight_x = weight_drift_x.copy()
+    score_weight_y = weight_drift_y.copy()
+else:
+    score_weight_x = np.ones_like(weight_drift_x)
+    score_weight_y = np.ones_like(weight_drift_y)
+
+for i in range(bit_length):
+    s = score_storey[i] - 1  # storey index (assuming storey numbering starts at 1)
+    if score_direction[i].upper() == "X":
+        direction_weights[i] = wx
+        storey_weights[i] = score_weight_x[s, 0]
+
+    else:
+        direction_weights[i] = wy
+        storey_weights[i] = score_weight_y[s, 0]
+
+    combined_weights[i] = storey_weights[i] * (direction_weights[i]**1.404)
+
+bit_weights = np.column_stack((score_alelle, storey_weights, direction_weights, combined_weights))
+#print(bit_weights)
+bit_probability = bit_weights[:, 3] / np.sum(bit_weights[:, 3])
+print(bit_probability)
+
+#####################################################################################################################
+# Prepare containers for analysis results ---------------------------------------------------------------------------
+
+BaseElevation = 0.0
+NumberStories = 0
+StoryNames = []
+StoryElevations = []
+StoryHeights = []
+IsMasterStory = []
+SimilarToStory = []
+SpliceAbove = []
+SpliceHeight = []
+Color = []
+
+# Get storeys
+storey_data = SapModel.Story.GetStories_2(BaseElevation, NumberStories, StoryNames, StoryElevations,
+                                         StoryHeights, IsMasterStory, SimilarToStory, SpliceAbove, SpliceHeight, Color)
+
+story_names = storey_data[2]   # list of story names
+nstoreys = len(story_names)
+
+selected_indices_storey = [2, 3]  # we keep Object, LoadCase, StepType, StepNum, U1, U2, U3
+column_names_storey = ["Storey Name", "Elevation"]
+
+# Prepare data
+prepared_storey_data = [storey_data[i] for i in selected_indices_storey]
+
+
+df_baseline_parameters = pd.DataFrame(prepared_storey_data).T
+df_baseline_parameters.columns = column_names_storey
+
+df_baseline_parameters["Drift_X"] = baseline_drift_x.flatten()
+df_baseline_parameters["Drift_Y"] = baseline_drift_y.flatten()
+df_baseline_parameters["Shear_X"] = baseline_storey_shear_x.flatten()
+df_baseline_parameters["Shear_Y"] = baseline_storey_shear_y.flatten()
+df_baseline_parameters["Acc_X"] = baseline_acc_x.flatten()
+df_baseline_parameters["Acc_Y"] = baseline_acc_y.flatten()
+
+#####################################################################################################################
+# Extract analysis results for baseline model ----------------------------------------------------------------------
+
+save_location = r"D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR\STRUCTURAL MODELS\SAVE FILES"
+os.makedirs(save_location, exist_ok=True)
+save_baseline_file = os.path.join(save_location, 'Baseline Results.txt')
+
+# Define fixed-width format for clean alignment
+fmt = "{:<12} {:>12} {:>12} {:>12} {:>12} {:>12} {:>12} {:>12}"
+
+# Build output lines (header + rows)
+output_lines = [fmt.format("Storey", "Elevation", "Drift_X", "Drift_Y", "Shear_X", "Shear_Y", "Acc_X", "Acc_Y")]
+
+for _, row in df_baseline_parameters.iterrows():
+    output_lines.append(fmt.format(
+        row["Storey Name"],
+        f"{row['Elevation']:.1f}",
+        f"{row['Drift_X']:.4f}",
+        f"{row['Drift_Y']:.4f}",
+        f"{row['Shear_X']:.2f}",
+        f"{row['Shear_Y']:.2f}",
+        f"{row['Acc_X']:.2f}",
+        f"{row['Acc_Y']:.2f}",
+    ))
+
+# Save aligned text file
+with open(save_baseline_file, "w") as f:
+    for line in output_lines:
+        f.write(line + "\n")
+
+
+ret = SapModel.SetModelIsLocked(False)
+
+
+########################################################################################################################
+# Loading Part (to resume previously disrupted run) --------------------------------------------------------------------
+
+save_location = r"D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR\STRUCTURAL MODELS\SAVE FILES"
+save_option_file = os.path.join(save_location, 'Save File.txt')
+search_history_file = os.path.join(save_location, 'Search History.txt')
+solution_list_file = os.path.join(save_location, 'Solution List.txt')
+search_log_file = os.path.join(save_location, 'Search Log.txt')
+run_time_algorithm_file = os.path.join(save_location, 'Run Time Algorithm.txt')
+run_time_generation_file = os.path.join(save_location, 'Run Time Generation.txt')
+plot_data_file = os.path.join(save_location, 'Plot Data.txt')
+parent_offspring_file = os.path.join(save_location, 'Parent-Offspring Save File.txt')
+parent_offspring_history_file = os.path.join(save_location, 'Parent-Offspring History Log.txt')
+gene_heat_map_file = os.path.join(save_location, "Gene Heat Map.txt")
+damper_quantities_file = os.path.join(save_location, "Damper Quantities.txt")
+fitness_scores_file = os.path.join(save_location, "Fitness Scores.txt")
+
+if os.path.exists(save_option_file):
+    save_option = np.loadtxt(save_option_file, dtype=int, delimiter='\t')
+    search_history = np.loadtxt(search_history_file, dtype=str, delimiter='\t')
+    solution_list = np.loadtxt(solution_list_file, dtype=str, delimiter='\t')
+    search_log = np.loadtxt(search_log_file, dtype=str, delimiter='\t', skiprows = 1)
+    plot_data = np.loadtxt(plot_data_file, dtype=float, delimiter='\t', ndmin=2)
+    gene_heat_map = np.loadtxt(gene_heat_map_file, dtype=float, delimiter='\t')
+    damper_quantities = np.loadtxt(damper_quantities_file, dtype=float, delimiter='\t')
+    fitness_scores = np.loadtxt(fitness_scores_file, dtype=float, delimiter='\t')
+
+    parent_offspring_array = np.loadtxt(parent_offspring_file, dtype=object, delimiter='\t')
+    parent_offspring_array[:, 3] = parent_offspring_array[:, 3].astype(float)
+    parent_offspring_array[:, 4] = parent_offspring_array[:, 4].astype(float)
+
+    last_gen = int((save_option.shape[0] / population) - 1)
+    next_population = save_option[-population:]
+
+    if last_gen > 1:
+        parent_offspring_history = np.loadtxt(parent_offspring_history_file, dtype=object, delimiter='\t')
+    else:
+        parent_offspring_history = np.empty((0, 9), dtype=object)
+
+
+    run_time_algorithm = np.loadtxt(run_time_algorithm_file, dtype=float, delimiter='\t')
+    run_time_generation = np.loadtxt(run_time_generation_file, dtype=float, delimiter='\t')
+
+    plot_generation = plot_data[:, 0].tolist()
+    plot_fitness_average = plot_data[:, 1].tolist()
+    plot_fitness_max = plot_data[:, 2].tolist()
+    plot_drift_mean_x = plot_data[:, 3].tolist()
+    plot_drift_mean_y = plot_data[:, 4].tolist()
+    plot_drift_max_x = plot_data[:, 5].tolist()
+    plot_drift_max_y = plot_data[:, 6].tolist()
+    plot_storey_shear_x = plot_data[:, 7].tolist()
+    plot_storey_shear_y = plot_data[:, 8].tolist()
+    plot_acc_x = plot_data[:, 9].tolist()
+    plot_acc_y = plot_data[:, 10].tolist()
+    plot_hamming_distance = plot_data[:, 11].tolist()
+
+    plot_runtime = plot_data[:, 13].tolist()
+
+    plot_fitness_var = plot_data[:, 15].tolist()
+    plot_fitness_std = plot_data[:, 16].tolist()
+    plot_solution_unique_density = plot_data[:, 17].tolist()
+    plot_population_entropy = plot_data[:, 18].tolist()
+    plot_selection_pressure_average = plot_data[:, 19].tolist()
+    plot_selection_pressure_max = plot_data[:, 20].tolist()
+    plot_generation_damper_average = plot_data[:, 21].tolist()
+    plot_improvement_magnitude_ave = plot_data[:, 22].tolist()
+    plot_improvement_magnitude_max = plot_data[:, 23].tolist()
+    plot_generation_damper_average_x = plot_data[:, 24].tolist()
+    plot_generation_damper_average_y = plot_data[:, 25].tolist()
+
+
+    total_run_time_carryover = run_time_algorithm
+
+    print('Save file loaded successfully.')
+
+else:
+    # No save file exists → start fresh
+    last_gen = 0
+
+    # Initialize Population
+    initial_population = generate_unique_bitstrings(population, bit_length, initial_damper_density)
+    next_population = initial_population
+    save_option = next_population
+
+    # Initialize search history
+    search_history = np.empty((0, 0), dtype=object)
+    solution_list = np.empty((0, 0), dtype=object)
+    search_log = np.empty((0, 0), dtype=object)
+
+    parent_offspring_array = np.empty((reinsertion_offspring, 8), dtype=object)
+    parent_offspring_history = np.empty((0, 9), dtype=object)
+
+    run_time_algorithm = 0
+    total_run_time_carryover = run_time_algorithm
+
+    run_time_generation = []
+    plot_data = []
+    analysis_data = []
+
+    # Data storage
+    plot_generation = []
+    plot_fitness_max, plot_fitness_average = [], []
+    plot_fitness_var, plot_fitness_std = [], []
+    plot_solution_unique_density, plot_population_entropy = [], []
+    plot_drift, plot_runtime, plot_hamming_distance = [], [], []
+    plot_selection_pressure_average, plot_selection_pressure_max = [], []
+    plot_drift_mean_x, plot_drift_mean_y = [], []
+    plot_drift_max_x, plot_drift_max_y = [], []
+    plot_storey_shear_x, plot_storey_shear_y = [], []
+    plot_acc_x, plot_acc_y = [], []
+    plot_generation_damper_average, plot_generation_damper_average_x, plot_generation_damper_average_y = [], [], []
+    plot_improvement_magnitude_ave, plot_improvement_magnitude_max = [], []
+
+    damper_quantities = np.zeros((1, (2*nstoreys) + 5))
+    fitness_scores = np.zeros((1, 15))
+
+    gene_heat_map = np.empty((0, bit_length), dtype=float)
+
+
+
+
+########################################################################################################################
+# Live plot using TkAgg -----------------------------------------------------------------------------------------------
+
+matplotlib.use("TkAgg")
+plt.ion()
+
+plt.rcParams.update({
+    "font.family": "Arial",
+    "axes.facecolor": "#cfd3d9",
+    "figure.facecolor": "#edf0f4",
+    "axes.edgecolor": "none",
+    "grid.color": "white",
+    "grid.linestyle": "-",
+    "grid.linewidth": 1.2,
+    "grid.alpha": 1.0
+})
+
+
+# Create ONE (1) figure with subplots (2x2 layout) ----------------------------------------------------------------------
+
+fig, axs = plt.subplots(3, 4, figsize=(22, 16)) #22x15
+axs = axs.flatten()  # flatten to index easily
+fig.subplots_adjust(bottom=0.20, wspace=0.5, hspace=0.8)
+
+# Position figure on screen
+manager = plt.get_current_fig_manager()
+root = manager.window
+screen_width = root.winfo_screenwidth()
+screen_height = root.winfo_screenheight()
+
+fig_width = int(screen_width * 0.80)    # 80% of screen width
+fig_height = int(screen_height * 0.85)  # 85% of screen height
+#pos_x = int(screen_width * 0.5)        # start at 50% of screen width (right side)
+pos_x = screen_width - fig_width
+pos_y = 0                               # top of screen
+
+root.geometry(f"{fig_width}x{fig_height}+{pos_x}+{pos_y}")
+
+ax1, ax2, ax3, ax4, ax5, ax6, ax7, ax8, ax9, ax10, ax11, ax12 = axs  # unpack
+
+# Plot lines for each subplot
+plot_line_fitness_max, = ax1.plot([], [], label="Max Fitness", color="purple", linewidth=2,
+                      marker="o", markersize=4, markerfacecolor="purple",
+                      markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_fitness_average, = ax1.plot([], [], label="Average Fitness", color="teal", linewidth=2,
+                     marker="o", markersize=4, markerfacecolor="teal",
+                     markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_drift_mean_x, = ax2.plot([], [], label="Mean Transient Drift X", color="blue", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="blue",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_drift_mean_y, = ax2.plot([], [], label="Mean Transient Drift Y", color="red", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="red",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+
+
+plot_line_baseline_drift, = ax2.plot([], [], label="Allowable Drift", color="gray", linewidth=2)
+plot_line_baseline_drift_x, = ax2.plot([], [], label="Baseline Drift X", color="cornflowerblue", linewidth=2)
+plot_line_baseline_drift_y, = ax2.plot([], [], label="Baseline Drift Y", color="lightcoral", linewidth=2)
+plot_line_baseline_storey_shear_x, = ax5.plot([], [], label="Baseline Base Shear X", color="cornflowerblue", linewidth=2)
+plot_line_baseline_storey_shear_y, = ax5.plot([], [], label="Baseline Base Shear Y", color="lightcoral", linewidth=2)
+plot_line_baseline_acc_x, = ax6.plot([], [], label="Baseline Acceleration X", color="cornflowerblue", linewidth=2)
+plot_line_baseline_acc_y, = ax6.plot([], [], label="Baseline Acceleration Y", color="lightcoral", linewidth=2)
+
+plot_line_drift_max_x, = ax3.plot([], [], label="Max Transient Drift X", color="blue", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="blue",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_drift_max_y, = ax3.plot([], [], label="Max Transient Drift Y", color="red", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="red",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_fitness_std, = ax4.plot([], [], label="Standard Deviation of Fitness", color="orange", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="orange",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_storey_shear_x, = ax5.plot([], [], label="Base Shear X", color="blue", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="blue",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_storey_shear_y, = ax5.plot([], [], label="Base Shear Y", color="red", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="red",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_acc_x, = ax6.plot([], [], label="Acceleration X", color="blue", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="blue",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_acc_y, = ax6.plot([], [], label="Acceleration Y", color="red", linewidth=2,
+                       marker="o", markersize=4, markerfacecolor="red",
+                       markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_solution_unique_density, = ax7.plot([], [], label="Uniqueness", color="green", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="green",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_selection_pressure_max, = ax8.plot([], [], label="Selection Pressure vs Max", color="purple", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="purple",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_selection_pressure_average, = ax8.plot([], [], label="Selection Pressure vs Average", color="teal", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="teal",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_hamming_distance, = ax9.plot([], [], label="Hamming Distance", color="firebrick", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="firebrick",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_population_entropy, = ax9.plot([], [], label="Population Entropy", color="goldenrod", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="goldenrod",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_generation_damper_average, = ax10.plot([], [], label="Total", color="blueviolet", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="blueviolet",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_generation_damper_average_x, = ax10.plot([], [], label="X-Dir", color="blue", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="blue",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_generation_damper_average_y, = ax10.plot([], [], label="Y-Dir", color="red", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="red",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_improvement_magnitude_max, = ax11.plot([], [], label="ROF vs Max Parent Fitness", color="purple", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="purple",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_improvement_magnitude_ave, = ax11.plot([], [], label="ROF vs Ave Parent Fitness", color="teal", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="teal",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+plot_line_runtime, = ax12.plot([], [], label="Analysis Time", color="brown", linewidth=2,
+                         marker="o", markersize=4, markerfacecolor="brown",
+                         markeredgecolor="white", markeredgewidth=0.5)
+
+
+# Axis labels & titles
+ax1.set_xlabel("Generation", fontsize=10)
+ax1.set_ylabel("Fitness", fontsize=10)
+ax1.set_title("Generation vs Fitness", fontsize=14)
+
+ax2.set_xlabel("Generation", fontsize=10)
+ax2.set_ylabel("Mean Transient Drift", fontsize=10)
+ax2.set_title("Generation vs Mean Transient \nDrift of Fittest Solution", fontsize=14)
+
+ax3.set_xlabel("Generation", fontsize=10)
+ax3.set_ylabel("Max Transient Drift", fontsize=10)
+ax3.set_title("Generation vs Max Transient \nDrift of Fittest Solution", fontsize=14)
+
+ax4.set_xlabel("Generation", fontsize=10)
+ax4.set_ylabel("Standard Deviation", fontsize=10)
+ax4.set_title("Generation vs Standard \nDeviation of Fitness", fontsize=14)
+
+ax5.set_xlabel("Generation", fontsize=10)
+ax5.set_ylabel("Base Shear (kN)", fontsize=10)
+ax5.set_title("Generation vs Base Shear", fontsize=14)
+
+ax6.set_xlabel("Generation", fontsize=10)
+ax6.set_ylabel("Acceleration (mm/s^2)", fontsize=10)
+ax6.set_title("Generation vs Acceleration", fontsize=14)
+
+ax7.set_xlabel("Generation", fontsize=10)
+ax7.set_ylabel("Uniqueness Density", fontsize=10)
+ax7.set_title("Generation vs Population Uniqueness", fontsize=14)
+
+ax8.set_xlabel("Generation", fontsize=10)
+ax8.set_ylabel("Selection Pressure", fontsize=10)
+ax8.set_title("Generation vs Selection Pressure", fontsize=14)
+
+ax9.set_xlabel("Generation", fontsize=10)
+ax9.set_ylabel("Hamming Distance / Entropy", fontsize=10)
+ax9.set_title("Generation vs Hamming \nDistance & Entropy", fontsize=14)
+
+ax10.set_xlabel("Generation", fontsize=10)
+ax10.set_ylabel("Damper Quantity", fontsize=10)
+ax10.set_title("Generation vs Average \nDamper Quantity", fontsize=14)
+
+ax11.set_xlabel("Generation", fontsize=10)
+ax11.set_ylabel("Fitness Difference (%)", fontsize=10)
+ax11.set_title("Generation vs Relative \nOffspring Fitness", fontsize=14)
+
+ax12.set_xlabel("Generation", fontsize=10)
+ax12.set_ylabel("Analysis Time (sec)", fontsize=10)
+ax12.set_title("Generation vs Analysis Time", fontsize=14)
+
+
+
+# Grid formatting
+for ax in [ax1, ax2, ax3, ax4, ax5, ax6, ax7, ax8, ax9, ax10, ax11, ax12]:
+    ax.grid(True)
+    ax.legend(
+        title="",
+        frameon=False,
+        loc='upper center',
+        bbox_to_anchor=(0.5, -0.25),
+        ncol=3,
+        fontsize = 8
+    )
+
+
+# Live plot update loop --------------------------------------------------------------------------------------------
+
+# best_population_drift = -np.inf
+best_so_far = -np.inf
+progress = 0
+progress = (last_gen + 1)/(generations + 1)
+
+improvement_magnitude_ave = 0
+improvement_magnitude_max = 0
+
+damper_quantity_solution = np.zeros((1, (2*nstoreys) + 5))
+fitness_scores_solution = np.zeros((1, 15))
+
+##################################################################################################################
+# Heat Map -------------------------------------------------------------------------------------------------------
+
+# Custom Color Gradient: white → light gray → dark gray → black
+colors = ["#ffffff", "#cccccc", "#999999", "#333333", "#000000"]
+custom_cmap = LinearSegmentedColormap.from_list("white_to_black", colors, N=256)
+
+x_damper_mask = score_direction == 'X'
+y_damper_mask = score_direction == 'Y'
+
+# storey masks: list of boolean arrays, one per storey
+storey_masks = [(score_storey == (k+1)) for k in range(nstoreys)]
+
+
+
+##################################################################################################################
+# Genetic Algorithm Optimization Loop ----------------------------------------------------------------------------
+
+for i in range(last_gen, generations+1):
+    time_gen_start = time.time()
+
+    genes = next_population
+    genes_with_fitness = np.zeros((population, bit_length + 1), dtype=object)
+
+    population_drift = np.zeros((population, 4), dtype=object)
+    population_drift_max = np.zeros((population, 4), dtype=object)
+    population_storey_shear = np.zeros((population, 4), dtype=object)
+    population_acc = np.zeros((population, 4), dtype=object)
+
+    working_damper_average = 0
+    working_damper_minimum = bit_length
+
+    search_history_generation = np.empty((0, 0), dtype=object)
+    solution_list_generation = []
+    search_log_generation = np.empty((0, 0), dtype=object)
+
+    uniqueness_counter = 0
+
+    diversity_generation_max, diversity_generation_min, diversity_generation_average = population_hamming_diversity(genes)
+    population_entropy = entropy(genes)
+
+    drift_generation_x = []
+    drift_generation_y = []
+
+    storey_shear_generation_x = []
+    storey_shear_generation_y = []
+
+    acc_generation_x = []
+    acc_generation_y = []
+
+    generation_drift_x = []
+    generation_drift_y = []
+    generation_storey_shear_x = []
+    generation_storey_shear_y = []
+    generation_acc_x = []
+    generation_acc_y = []
+
+    progress_gen = 0
+    total_progress = progress
+
+    running_generation = ((i // 5) + 1) * 5
+
+    genes_copy = genes.copy()
+    genes_copy = np.array(genes_copy).astype(float)
+    heat_map_generation = np.mean(genes_copy, axis=0).reshape(1, -1)  # ensure shape (1, bit_length)
+
+    for j in range(population):
+        solution = genes[j, :]
+        chromosome = ''.join(map(str, solution))
+        chromosome_code = str(np.base_repr(int(chromosome, 2), base=36))
+
+        damper_count_x = np.sum(solution[x_damper_mask])
+        damper_count_y = np.sum(solution[y_damper_mask])
+        damper_count_total = damper_count_x + damper_count_y
+
+        damper_quantity_solution = compute_damper_quantity(solution)
+        damper_quantities = np.vstack((damper_quantities, damper_quantity_solution))
+
+        if chromosome not in solution_list:
+            t2 = time.time()
+            uniqueness_counter = uniqueness_counter + 1
+            solution = genes[j, :]
+
+            ModelPath = fr"D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR\STRUCTURAL MODELS\CE 300_IRREGULAR 3-ST_{i}-{j + 1}.edb"  # Note, if you define as different model name, it can be saved as.
+            SapModel.File.Save(ModelPath)
+
+            # GetNameList returns a single tuple: (ret_code, [list_of_names])
+            link_data = SapModel.LinkObj.GetNameList()
+            # Now unpack manually
+            ret = link_data[0]
+            link_names = link_data[1]
+            # Delete each link (make sure it's a string)
+            for name in link_names:
+                SapModel.LinkObj.Delete(str(name))
+
+            for k in range(bit_length):
+                if solution[k] == 1:
+                    x1 = alleles[k, 2]
+                    y1 = alleles[k, 3]
+                    z1 = alleles[k, 4]
+                    x2 = alleles[k, 6]
+                    y2 = alleles[k, 7]
+                    z2 = alleles[k, 8]
+
+                    LinkName = ""
+                    ret = SapModel.LinkObj.AddByCoord(x1, y1, z1, x2, y2, z2, LinkPropertyName, LinkName)
+
+            # Ensure model is free for ETABS to autosave
+            ret = SapModel.SetModelIsLocked(False)  		# 1) unlock
+            ret = SapModel.Analyze.DeleteResults("", True)  	# 2) clear old analysis data (releases file handles)
+            ret = SapModel.File.Save(ModelPath)  		# 3) manually save Before analysis
+
+            # Run analysis for parametric model --------------------------------------------------------------------
+	    # 0-Standard Solver, 1-Advanced Solver, 2-Multi-threaded Solver
+            ret = SapModel.Analyze.SetSolverOption_3(2, 2, 8, 409596, 16) 
+            if ret != 0:
+                raise Exception(f"SetSolverOption_3 (multi-threaded) failed, return code: {ret}")
+
+            ret = SapModel.Analyze.RunAnalysis()
+            if ret != 0:
+                raise Exception(f"Analysis failed. Return code: {ret}")
+
+            isLocked = SapModel.GetModelIsLocked()
+            if not isLocked:
+                print("Multi-threaded solver hang detected. Switching to Advanced solver.")
+
+                ret = SapModel.Analyze.SetSolverOption_3(1, 2, 8, 409596, 16)
+                if ret != 0:
+                    raise Exception(f"SetSolverOption_3 failed, return code: {ret}")
+
+                ret = SapModel.Analyze.RunAnalysis()
+                if ret != 0:
+                    raise Exception(f"RunAnalysis failed, return code: {ret}")
+                else:
+                    print("Fallback analysis completed with Advanced Solver.")
+
+
+	##################################################################################################################
+	# Fitness Evaluation ---------------------------------------------------------------------------------------------
+
+            # Fitness contribution from damper quantity ----------------------------------------------------------
+            damper_count = np.sum(solution)
+            max_damper = bit_length
+
+            wxx = fitness_wx**2
+            wyy = fitness_wy**2
+            wquantity = 1
+            wdirection = 0.05
+
+            fitness_damper_count = decay_exponential(damper_count, max_damper, k_damper)
+            fitness_damper_x = decay_exponential(damper_count_x, damper_total_x, k_damper)
+            fitness_damper_y = decay_exponential(damper_count_y, damper_total_y, k_damper)
+
+            fitness_damper_direction = (wyy / (wxx + wyy)) * fitness_damper_x + (wxx / (wxx + wyy)) * fitness_damper_y
+            fitness_damper_total = fitness_damper_count * wquantity + fitness_damper_direction * wdirection
+
+            solution_analysis_results = extract_analysis_results(SapModel, load_case_list, joint_storey_data)
+
+            drift_arrays_x = solution_analysis_results[1]
+            drift_arrays_y = solution_analysis_results[2]
+            storey_shear_arrays_x = solution_analysis_results[3]
+            storey_shear_arrays_y = solution_analysis_results[4]
+            acc_arrays_x = solution_analysis_results[5]
+            acc_arrays_y = solution_analysis_results[6]
+
+
+            # Fitness contribution from drift ------------------------------------------------------------------------------------------------------
+            # Average of peak transient drift per storey
+            drift_solution_x = np.max(drift_arrays_x, axis=0)
+            drift_solution_y = np.max(drift_arrays_y, axis=0)
+
+            # Highest average peak transient drift
+            mean_drift_x_max = np.max(drift_solution_x)
+            mean_drift_y_max = np.max(drift_solution_y)
+
+            # Maximum values of peak transient drift for all ground motions per storey
+            drift_max_x = np.max(drift_arrays_x, axis=0)
+            drift_max_y = np.max(drift_arrays_y, axis=0)
+
+            # Highest maximum peak transient drift per storey
+            max_drift_x_max = np.max(drift_max_x)
+            max_drift_y_max = np.max(drift_max_y)
+
+            fitness_drift_x = decay_sigmoid(drift_arrays_x, baseline_drift_x, k_drift)
+            fitness_drift_y = decay_sigmoid(drift_arrays_y, baseline_drift_y, k_drift)
+
+            # fitness_drift_x_total = np.mean(fitness_drift_x)
+            # fitness_drift_y_total = np.mean(fitness_drift_y)
+
+            # Weighted mean per load case (axis=1 = across storeys)
+            fitness_drift_x_weighted = np.sum(fitness_drift_x.squeeze() * fitness_weight_drift_x.reshape(1, -1), axis=1)
+            fitness_drift_y_weighted = np.sum(fitness_drift_y.squeeze() * fitness_weight_drift_y.reshape(1, -1), axis=1)
+
+            # Equal mean across all load cases
+            fitness_drift_x_total = np.mean(fitness_drift_x_weighted)
+            fitness_drift_y_total = np.mean(fitness_drift_y_weighted)
+
+            fitness_drift_total = (wx / (wx + wy)) * fitness_drift_x_total + (wy / (wx + wy)) * fitness_drift_y_total
+
+
+            # Fitness contribution from storey forces/shears --------------------------------------------------------------------------------------
+
+            storey_shear_solution_x = np.max(storey_shear_arrays_x, axis=0)
+            storey_shear_solution_y = np.max(storey_shear_arrays_y, axis=0)
+
+            max_storey_shear_x = np.max(storey_shear_solution_x)
+            max_storey_shear_y = np.max(storey_shear_solution_y)
+
+            fitness_storey_shear_x = decay_sigmoid(storey_shear_arrays_x, baseline_storey_shear_x, k_storey_shear)
+            fitness_storey_shear_y = decay_sigmoid(storey_shear_arrays_y, baseline_storey_shear_y, k_storey_shear)
+
+
+            # Weighted mean per load case (axis=1 = across storeys)
+            fitness_storey_shear_x_weighted = np.sum(fitness_storey_shear_x.squeeze() * fitness_weight_storey_shear_x.reshape(1, -1), axis=1)
+            fitness_storey_shear_y_weighted = np.sum(fitness_storey_shear_y.squeeze() * fitness_weight_storey_shear_y.reshape(1, -1), axis=1)
+
+            # Equal mean across all load cases
+            fitness_storey_shear_x_total = np.mean(fitness_storey_shear_x_weighted)
+            fitness_storey_shear_y_total = np.mean(fitness_storey_shear_y_weighted)
+
+            fitness_storey_shear_total = ((wx / (wx + wy)) * fitness_storey_shear_x_total) + ((wy / (wx + wy)) * fitness_storey_shear_y_total)
+
+
+            # Fitness contribution from storey acceleration -------------------------------------------------------------------------------------
+            acc_solution_x = np.max(acc_arrays_x, axis=0)
+            acc_solution_y = np.max(acc_arrays_y, axis=0)
+
+            max_acc_x = np.max(acc_solution_x)
+            max_acc_y = np.max(acc_solution_y)
+
+            fitness_acc_x = decay_sigmoid(acc_arrays_x, baseline_acc_x, k_acc)
+            fitness_acc_y = decay_sigmoid(acc_arrays_y, baseline_acc_y, k_acc)
+
+            fitness_acc_x_total = np.mean(fitness_acc_x)
+            fitness_acc_y_total= np.mean(fitness_acc_y)
+
+
+            # Weighted mean per load case (axis=1 = across storeys)
+            fitness_acc_x_weighted = np.sum(fitness_acc_x.squeeze() * fitness_weight_acc_x.reshape(1, -1), axis=1)
+            fitness_acc_y_weighted = np.sum(fitness_acc_y.squeeze() * fitness_weight_acc_y.reshape(1, -1), axis=1)
+
+            # Equal mean across all load cases
+            fitness_acc_x_total = np.mean(fitness_acc_x_weighted)
+            fitness_acc_y_total = np.mean(fitness_acc_y_weighted)
+
+            fitness_acc_total = ((wx / (wx + wy)) * fitness_acc_x_total) + ((wy/(wx+wy))*fitness_acc_y_total)
+
+            fitness_scores_solution[0, 0] = i
+            fitness_scores_solution[0, 1] = j
+            fitness_scores_solution[0, 2] = fitness_damper_count
+            fitness_scores_solution[0, 3] = fitness_damper_x
+            fitness_scores_solution[0, 4] = fitness_damper_y
+            fitness_scores_solution[0, 5] = fitness_damper_total
+            fitness_scores_solution[0, 6] = fitness_drift_x_total
+            fitness_scores_solution[0, 7] = fitness_drift_y_total
+            fitness_scores_solution[0, 8] = fitness_drift_total
+            fitness_scores_solution[0, 9] = fitness_storey_shear_x_total
+            fitness_scores_solution[0, 10] = fitness_storey_shear_y_total
+            fitness_scores_solution[0, 11] = fitness_storey_shear_total
+            fitness_scores_solution[0, 12] = fitness_acc_x_total
+            fitness_scores_solution[0, 13] = fitness_acc_y_total
+            fitness_scores_solution[0, 14] = fitness_acc_total
+
+            fitness_scores = np.vstack((fitness_scores, fitness_scores_solution))
+
+        # Total Fitness
+            if (damper_count == 0 or
+                    mean_drift_x_max > allowable_drift_x or
+                    mean_drift_y_max > allowable_drift_y or
+                    max_drift_x_max > unreliable_drift_x or
+                    max_drift_y_max > unreliable_drift_y):
+                fitness = 0
+
+            else:
+                fitness = (
+                        (w_damper * fitness_damper_total)
+                        + (w_drift * fitness_drift_total)
+                        + (w_acceleration * fitness_acc_total)
+                        + (w_storey_shear * fitness_storey_shear_total)
+                )
+
+
+	#####################################################################################################################################
+	# Result extraction and file writing ------------------------------------------------------------------------------------------------
+
+            t3 = time.time()
+            time_elapsed = t3 - t2
+
+            progress_solution = ((j+1) / population)/(generations + 1)
+            progress_total = 100 * (progress + progress_solution)
+
+            checkpoint_1 = time.time()
+            time_checkpoint_1 = checkpoint_1 - time_algo_start + total_run_time_carryover
+            time_checkpoint_1_formatted = format_time(time_checkpoint_1)
+            print(
+                f"Gen: {i:<3}  "
+                f"Sol'n: {j + 1:<3}  "
+                f"Chromosome: {chromosome_code:<12}  "
+                f"Dampers: {damper_count:<3} (X: {damper_count_x:<3} + Y: {damper_count_y:<3})  "
+                f"Drift X: {mean_drift_x_max:.5f}  "
+                f"Drift Y: {mean_drift_y_max:.5f}  "
+                f"Fitness: {fitness:.4f}  "
+                f"Time: {time_elapsed:.2f}  "
+                f"Progress: {progress_total:.2f}%   "
+                f"Run Time: {time_checkpoint_1_formatted:<12}   "
+                f"Unique"
+            )
+
+            genes_with_fitness[j, :bit_length] = solution
+            genes_with_fitness[j, bit_length] = fitness
+
+            population_drift[j, 0] = j
+            population_drift[j, 1] = fitness
+            population_drift[j, 2] = mean_drift_x_max
+            population_drift[j, 3] = mean_drift_y_max
+
+            population_drift_max[j, 0] = j
+            population_drift_max[j, 1] = fitness
+            population_drift_max[j, 2] = max_drift_x_max
+            population_drift_max[j, 3] = max_drift_y_max
+
+            population_storey_shear[j, 0] = j
+            population_storey_shear[j, 1] = fitness
+            population_storey_shear[j, 2] = max_storey_shear_x
+            population_storey_shear[j, 3] = max_storey_shear_y
+
+            population_acc[j, 0] = j
+            population_acc[j, 1] = fitness
+            population_acc[j, 2] = max_acc_x
+            population_acc[j, 3] = max_acc_y
+
+            search_history_generation = add_row(search_history_generation, [i, j+1, chromosome_code, chromosome, damper_count, fitness,
+                                                                            mean_drift_x_max, mean_drift_y_max, max_drift_x_max, max_drift_y_max,
+                                                                            max_storey_shear_x, max_storey_shear_y,
+                                                                            max_acc_x, max_acc_y, time_elapsed, damper_count_x, damper_count_y])
+            solution_list_generation = search_history_generation[:, 3]
+            search_log_generation = add_row(search_log_generation, [i, j+1, chromosome_code, chromosome, damper_count, fitness,
+                                                                            mean_drift_x_max, mean_drift_y_max, max_drift_x_max, max_drift_y_max,
+                                                                            max_storey_shear_x, max_storey_shear_y,
+                                                                            max_acc_x, max_acc_y, time_elapsed, damper_count_x, damper_count_y])
+
+            ret = SapModel.SetModelIsLocked(False)
+
+        else:
+            damper_count = int(search_history[solution_list == chromosome, 4][0])
+            fitness = float(search_history[solution_list == chromosome, 5][0])
+            mean_drift_x_max = float(search_history[solution_list == chromosome, 6][0])
+            mean_drift_y_max = float(search_history[solution_list == chromosome, 7][0])
+            max_drift_x_max = float(search_history[solution_list == chromosome, 8][0])
+            max_drift_y_max = float(search_history[solution_list == chromosome, 9][0])
+            max_storey_shear_x = float(search_history[solution_list == chromosome, 10][0])
+            max_storey_shear_y = float(search_history[solution_list == chromosome, 11][0])
+            max_acc_x = float(search_history[solution_list == chromosome, 12][0])
+            max_acc_y = float(search_history[solution_list == chromosome, 13][0])
+            time_elapsed = float(search_history[solution_list == chromosome, 14][0])
+
+            search_log_generation = add_row(search_log_generation, [i, j+1, chromosome_code, chromosome, damper_count, fitness,
+                                                                            mean_drift_x_max, mean_drift_y_max, max_drift_x_max, max_drift_y_max,
+                                                                            max_storey_shear_x, max_storey_shear_y,
+                                                                            max_acc_x, max_acc_y, time_elapsed, damper_count_x, damper_count_y])
+
+            genes_with_fitness[j, :bit_length] = solution
+            genes_with_fitness[j, bit_length] = fitness
+
+            population_drift[j, 0] = j
+            population_drift[j, 1] = fitness
+            population_drift[j, 2] = mean_drift_x_max
+            population_drift[j, 3] = mean_drift_y_max
+
+            population_drift_max[j, 0] = j
+            population_drift_max[j, 1] = fitness
+            population_drift_max[j, 2] = max_drift_x_max
+            population_drift_max[j, 3] = max_drift_y_max
+
+            population_storey_shear[j, 0] = j
+            population_storey_shear[j, 1] = fitness
+            population_storey_shear[j, 2] = max_storey_shear_x
+            population_storey_shear[j, 3] = max_storey_shear_y
+
+            population_acc[j, 0] = j
+            population_acc[j, 1] = fitness
+            population_acc[j, 2] = max_acc_x
+            population_acc[j, 3] = max_acc_y
+
+            progress_solution = ((j+1) / population)/(generations + 1)
+            progress_total = 100 * (progress + progress_solution)
+
+            checkpoint_2 = time.time()
+            time_checkpoint_2 = checkpoint_2 - time_algo_start + total_run_time_carryover
+            time_checkpoint_2_formatted = format_time(time_checkpoint_2)
+
+            print(
+                f"Gen: {i:<3}  "
+                f"Sol'n: {j + 1:<3}  "
+                f"Chromosome: {chromosome_code:<12}  "
+                f"Dampers: {damper_count:<3} (X: {damper_count_x:<3} + Y: {damper_count_y:<3})  "
+                f"Drift X: {mean_drift_x_max:.5f}  "
+                f"Drift Y: {mean_drift_y_max:.5f}  "
+                f"Fitness: {fitness:.4f}  "
+                f"Time: {time_elapsed:.2f}  "
+                f"Progress: {progress_total:.2f}%   "
+                f"Run Time: {time_checkpoint_2_formatted:<12}   "
+                f"Duplicate"
+            )
+
+    if search_log_generation.size > 0:
+        damper_counts = search_log_generation[:, 4].astype(float)
+        generation_damper_average = np.mean(damper_counts)
+
+        damper_counts_x = search_log_generation[:, 15].astype(float)
+        generation_damper_average_x = np.mean(damper_counts_x)
+
+        damper_counts_y = search_log_generation[:, 16].astype(float)
+        generation_damper_average_y = np.mean(damper_counts_y)
+
+    else:
+        generation_damper_average = 0
+        generation_damper_average_x = 0
+        generation_damper_average_y = 0
+
+    fitness_average = np.mean(genes_with_fitness[:, bit_length])
+    fitness_max = np.max(genes_with_fitness[:,bit_length])
+    fitness_var = np.var(genes_with_fitness[:,bit_length])
+    fitness_std = np.std(genes_with_fitness[:,bit_length])
+
+    solutions_unique_density = uniqueness_counter / population
+
+    best_fitness_index = np.argmax(population_drift[:, 1])
+
+    best_solution_drift_x_mean = population_drift[best_fitness_index, 2]
+    best_solution_drift_y_mean = population_drift[best_fitness_index, 3]
+    best_solution_drift_x_max = population_drift_max[best_fitness_index, 2]
+    best_solution_drift_y_max = population_drift_max[best_fitness_index, 3]
+    best_solution_storey_shear_x = population_storey_shear[best_fitness_index, 2]
+    best_solution_storey_shear_y = population_storey_shear[best_fitness_index, 3]
+    best_solution_acc_x = population_acc[best_fitness_index, 2]
+    best_solution_acc_y = population_acc[best_fitness_index, 3]
+
+    best_solution_chromosome = genes_with_fitness[best_fitness_index, 0:bit_length]
+    best_solution_chromostring = ''.join(map(str, best_solution_chromosome))
+    best_solution_chromocode = str(np.base_repr(int(best_solution_chromostring, 2), base=36))
+
+
+    #####################################################################################################################################
+    # Set random immigrant characteristic damper density---------------------------------------------------------------------------------
+
+    working_damper_mask = search_log_generation[:, 5].astype(float) > 0
+    working_damper_filtered = search_log_generation[working_damper_mask, 4].astype(float)
+
+    # Option 1: Based on the generation's average damper quantity regardless of the solution's fitness
+    # p_one_random_immigrant = min(generation_damper_average/bit_length, initial_damper_density)
+
+    # Option 2: Based on the generation's average damper quantities for all solutions with fitness > 0
+    # if working_damper_filtered.size > 0:
+    #     working_damper_average = np.mean(working_damper_filtered)
+    #     p_one_random_immigrant = working_damper_average / bit_length
+    # else:
+    #     p_one_random_immigrant = initial_damper_density
+
+    #Option 3: Based on the generation's solution with the least amount of damper quantity and fitness > 0
+    # Comment: Very aggressive
+    # if working_damper_filtered.size > 0:
+    working_damper_minimum = np.min(working_damper_filtered)
+    p_one_random_immigrant = working_damper_minimum / bit_length
+
+
+    if i == 0:
+        search_history = search_history_generation
+
+        fitness_col_index = 5  #change based on column location of fitness in search_history
+        fitness_hof = search_history[:, fitness_col_index].astype(float)
+        sorted_idx = np.argsort(fitness_hof)[::-1]
+        hall_of_fame = search_history[sorted_idx]
+
+        hall_of_fame_top20 = hall_of_fame[:20]
+        solution_list = solution_list_generation
+        search_log = search_log_generation
+    else:
+        if search_history_generation.size > 0:
+            search_history = np.vstack((search_history, search_history_generation))
+
+        fitness_col_index = 5  #change based on column location of fitness in search_history
+        fitness_hof = search_history[:, fitness_col_index].astype(float)
+        sorted_idx = np.argsort(fitness_hof)[::-1]
+        hall_of_fame = search_history[sorted_idx]
+
+
+        hall_of_fame_top20 = hall_of_fame[:20]
+        solution_list = search_history[:, 3]
+        search_log = np.vstack((search_log, search_log_generation))
+
+    if i > 0:
+        for r in range(reinsertion_offspring):
+            off_code = parent_offspring_array[r, 2]
+
+            # Find its fitness from search_history
+            parent_offspring_mask = (search_history[:, 2] == off_code)
+            off_fitness = float(search_history[parent_offspring_mask, 5][0])  # assuming col 6 = fitness
+
+            parent_offspring_array[r, 5] = off_fitness
+
+            # Compute deltas
+            p1_fitness = float(parent_offspring_array[r, 3])
+            p2_fitness = float(parent_offspring_array[r, 4])
+            avg_parent_fitness = (p1_fitness + p2_fitness) / 2
+            max_parent_fitness = max(p1_fitness, p2_fitness)
+
+            if avg_parent_fitness == 0:
+                fitness_difference_ave = 0
+            else:
+                fitness_difference_ave = 100 * (off_fitness - avg_parent_fitness) / avg_parent_fitness
+
+            if max_parent_fitness == 0:
+                fitness_difference_max = 0
+            else:
+                fitness_difference_max = 100 * (off_fitness - max_parent_fitness) / max_parent_fitness
+
+            parent_offspring_array[r, 6] = fitness_difference_ave
+            parent_offspring_array[r, 7] = fitness_difference_max
+
+        improvement_magnitude_ave = np.mean(parent_offspring_array[:, 6])
+        improvement_magnitude_max = np.mean(parent_offspring_array[:, 7])
+
+        parent_offspring_gen_col = np.full((reinsertion_offspring, 1), i, dtype=object)
+        parent_offspring_generation = np.hstack((parent_offspring_gen_col, parent_offspring_array))
+        parent_offspring_history = np.vstack((parent_offspring_history, parent_offspring_generation))
+
+
+    #####################################################################################################################################
+    # Genetic Algorithm Operators -------------------------------------------------------------------------------------------------------
+
+    # Apply Selection and Crossover
+    offspring, solution_list_crossover, parent_average_fitness, parent_offspring_array = selection_crossover_tourney(genes_with_fitness, tourney_size, reinsertion_offspring, search_history)
+
+    # Apply Mutation
+    mutated_offspring, solution_list_mutations, parent_offspring_array = mutation(offspring, mutation_rate, parent_offspring_array)
+
+    # Generate Random Immigrants
+    if reinsertion_immigrant == 0:
+        random_immigrants = np.empty((0, bit_length), dtype=int)
+    else:
+        random_immigrants = generate_random_immigrants(reinsertion_immigrant, bit_length, p_one_random_immigrant, solution_list_mutations)
+
+    # Perform Reinsertion
+    next_population = reinsertion(genes_with_fitness, mutated_offspring, reinsertion_parent, random_immigrants)
+
+    selection_pressure_average = parent_average_fitness/fitness_average
+    selection_pressure_max = parent_average_fitness/fitness_max
+
+    if i <= generations:
+        save_option = np.vstack((save_option, next_population))
+
+    checkpoint_3 = time.time()
+    time_checkpoint_3 = checkpoint_3 - time_algo_start + total_run_time_carryover
+    time_checkpoint_3_formatted = format_time(time_checkpoint_3)
+
+    best_solution_mask = search_history[:, 2] == best_solution_chromocode
+    best_solution_matching_rows = search_history[best_solution_mask]
+
+    if best_solution_matching_rows.size > 0:
+        first_appearance_gen = best_solution_matching_rows[0, 0]
+        first_appearance_sol = best_solution_matching_rows[0, 1]
+        damper_quantity_solution = best_solution_matching_rows[0, 4]
+        damper_quantity_x_solution = best_solution_matching_rows[0, 15]
+        damper_quantity_y_solution = best_solution_matching_rows[0, 16]
+
+    progress = (i + 1)/(generations + 1)
+    progress_generation = 100 * progress
+    print(
+        f"\nGeneration {i:<3} completed.    "
+        f"Average Dampers = {generation_damper_average:.2f} "
+        f"(X:{generation_damper_average_x:.2f} + Y:{generation_damper_average_y:.2f})   "
+        f"Average Fitness = {fitness_average:.2f}  "
+        f"Progress = {progress_generation:.2f}%   "
+        f"Run Time = {time_checkpoint_3_formatted:<12}"
+    )
+    print(
+        f"Generation: {i:<3}   "
+        f"Chromosome Code: {best_solution_chromocode:<12}    "
+        f"First Appearance: {first_appearance_gen}-{first_appearance_sol:<3}   "
+        f"Damper Quantity: {damper_quantity_solution:<3} "
+        f"(X: {damper_quantity_x_solution:<3} + Y: {damper_quantity_y_solution:<3})   "
+        f"Best Solution's Drift X: {best_solution_drift_x_mean:.5f}    "
+        f"Best Solution's Drift Y: {best_solution_drift_y_mean:.5f}   "
+        f"Best Solution's Fitness: {fitness_max:.2f}\n"
+    )
+    # print(f"Generation: {i:<3}   Chromosome Code: {best_solution_chromocode:<12}    First Appearance: {first_appearance_gen}-{first_appearance_sol:<3}   "
+    #       f"Damper Quantity: {damper_quantity_solution:<3}   Best Solution's Drift X: {best_solution_drift_x_mean:.5f}    "
+    #       f"Best Solution's Drift Y: {best_solution_drift_y_mean:.5f}   Best Solution's Fitness: {fitness_max:.2f}\n")
+
+    time_gen_end = time.time()
+
+    run_time_gen = float(time_gen_end - time_gen_start)
+    run_time_gen_row = [i, run_time_gen]
+    run_time_gen_solution = run_time_gen/population
+    run_time_algorithm = run_time_algorithm + run_time_gen
+
+    plot_data_generation = [
+        int(i),
+        float(fitness_average),
+        float(fitness_max),
+        float(best_solution_drift_x_mean), float(best_solution_drift_y_mean),
+        float(best_solution_drift_x_max), float(best_solution_drift_y_max),
+        float(best_solution_storey_shear_x), float(best_solution_storey_shear_y),
+        float(best_solution_acc_x), float(best_solution_acc_y),
+        float(diversity_generation_average),
+        float(run_time_gen_solution),
+        float(run_time_gen),
+        float(run_time_algorithm),
+        float(fitness_var),
+        float(fitness_std),
+        float(solutions_unique_density),
+        float(population_entropy),
+        float(selection_pressure_average),
+        float(selection_pressure_max),
+        float(generation_damper_average),
+        float(improvement_magnitude_ave),
+        float(improvement_magnitude_max),
+        float(generation_damper_average_x),
+        float(generation_damper_average_y),
+    ]
+
+    if i == 0:
+        run_time_generation = run_time_gen_row
+        plot_data = np.array(plot_data_generation, dtype=float).reshape(1, -1)
+    else:
+        run_time_generation = np.vstack((run_time_generation, run_time_gen_row))
+        plot_data = np.vstack((plot_data, plot_data_generation))
+
+    gene_heat_map = np.vstack((gene_heat_map, heat_map_generation))
+
+    ###########################################################################################################################################
+    # Save results to a text file -------------------------------------------------------------------------------------------------------------
+
+    save_location = r"D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR\STRUCTURAL MODELS\SAVE FILES"
+    os.makedirs(save_location, exist_ok=True)
+
+    search_history_columns = ['Generation', 'Solution', 'Code', 'Chromosome', 'DamperCount', 'Fitness', 'Mean Drift X',
+                              'Mean Drift Y', 'Max Drift X', 'Max Drift Y',  'Base Shear X', 'Base Shear Y',
+                              'Acceleration X', 'Acceleration Y', 'TimeElapsed', 'DamperCount X', 'DamperCount Y']
+    search_history_df = pd.DataFrame(search_history, columns=search_history_columns)
+    search_history_file = os.path.join(save_location, 'Search History.txt')
+    search_history_df.to_csv(search_history_file, index=False, sep='\t', mode='w', header=False)
+
+    hall_of_fame_columns = ['Generation', 'Solution', 'Code', 'Chromosome', 'DamperCount', 'Fitness', 'Mean Drift X',
+                              'Mean Drift Y', 'Max Drift X', 'Max Drift Y',  'Base Shear X', 'Base Shear Y',
+                              'Acceleration X', 'Acceleration Y', 'TimeElapsed', 'DamperCount X', 'DamperCount Y']
+    hall_of_fame_df = pd.DataFrame(hall_of_fame, columns=hall_of_fame_columns)
+    hall_of_fame_file = os.path.join(save_location, 'Hall of Fame.txt')
+    hall_of_fame_df.to_csv(hall_of_fame_file, index=False, sep='\t', mode='w', header=False)
+
+    save_option_file = os.path.join(save_location, 'Save File.txt')
+    np.savetxt(save_option_file, save_option, fmt='%d', delimiter='\t')
+
+    plot_data_file = os.path.join(save_location, 'Plot Data.txt')
+    np.savetxt(plot_data_file, plot_data, fmt='%f', delimiter='\t')
+
+    damper_quantities_file = os.path.join(save_location, 'Damper Quantities.txt')
+    np.savetxt(damper_quantities_file, damper_quantities, fmt='%f', delimiter='\t')
+
+    fitness_scores_file = os.path.join(save_location, 'Fitness Scores.txt')
+    np.savetxt(fitness_scores_file, fitness_scores, fmt='%f', delimiter='\t')
+
+    solution_list_file = os.path.join(save_location, 'Solution List.txt')
+    np.savetxt(solution_list_file, solution_list, fmt='%s', delimiter='\t')
+
+    search_log_columns = ['Generation', 'Solution', 'Code', 'Chromosome', 'DamperCount', 'Fitness', 'Mean Drift X',
+                              'Mean Drift Y', 'Max Drift X', 'Max Drift Y',  'Base Shear X', 'Base Shear Y',
+                              'Acceleration X', 'Acceleration Y', 'TimeElapsed', 'DamperCount X', 'DamperCount Y']
+    search_log_df = pd.DataFrame(search_log, columns=search_log_columns)
+    search_log_file = os.path.join(save_location, 'Search Log.txt')
+    search_log_df.to_csv(search_log_file, index=False, sep='\t', mode='w')
+
+    run_time_algorithm_file = os.path.join(save_location, 'Run Time Algorithm.txt')
+    with open(run_time_algorithm_file, "w") as f:
+        f.write(str(run_time_algorithm))
+
+    run_time_generation_file = os.path.join(save_location, 'Run Time Generation.txt')
+    np.savetxt(run_time_generation_file, run_time_generation, fmt='%d', delimiter='\t')
+
+    parent_offspring_file = os.path.join(save_location, 'Parent-Offspring Save File.txt')
+    np.savetxt(parent_offspring_file, parent_offspring_array, fmt='%s', delimiter='\t')
+
+    parent_offspring_history_file = os.path.join(save_location, 'Parent-Offspring History Log.txt')
+    np.savetxt(parent_offspring_history_file, parent_offspring_history, fmt='%s', delimiter='\t')
+
+    gene_heat_map_file = os.path.join(save_location, 'Gene Heat Map.txt')
+    np.savetxt(gene_heat_map_file, gene_heat_map, fmt='%f', delimiter='\t')
+
+
+
+    ###########################################################################################################################################
+    # Prepare plot data -----------------------------------------------------------------------------------------------------------------------
+
+    # Append to lists
+    plot_generation.append(i)
+    plot_fitness_max.append(fitness_max)
+    plot_fitness_average.append(fitness_average)
+    plot_fitness_var.append(fitness_var)
+    plot_fitness_std.append(fitness_std)
+    plot_solution_unique_density.append(solutions_unique_density)
+    plot_population_entropy.append(population_entropy)
+    plot_drift_mean_x.append(best_solution_drift_x_mean)
+    plot_drift_mean_y.append(best_solution_drift_y_mean)
+    plot_drift_max_x.append(best_solution_drift_x_max)
+    plot_drift_max_y.append(best_solution_drift_y_max)
+    plot_storey_shear_x.append(best_solution_storey_shear_x)
+    plot_storey_shear_y.append(best_solution_storey_shear_y)
+    plot_acc_x.append(best_solution_acc_x)
+    plot_acc_y.append(best_solution_acc_y)
+    plot_runtime.append(run_time_gen)
+    plot_hamming_distance.append(diversity_generation_average)
+    plot_selection_pressure_average.append(selection_pressure_average)
+    plot_selection_pressure_max.append(selection_pressure_max)
+    plot_generation_damper_average.append(generation_damper_average)
+    plot_improvement_magnitude_ave.append(improvement_magnitude_ave)
+    plot_improvement_magnitude_max.append(improvement_magnitude_max)
+    plot_generation_damper_average_x.append(generation_damper_average_x)
+    plot_generation_damper_average_y.append(generation_damper_average_y)
+
+    plot_baseline_drift = np.full_like(plot_generation, 0.03)
+    plot_baseline_drift_x = np.full_like(plot_generation, baseline_drift_x_plot)
+    plot_baseline_drift_y = np.full_like(plot_generation, baseline_drift_y_plot)
+
+    plot_baseline_storey_shear_x = np.full_like(plot_generation, baseline_storey_shear_x_plot)
+    plot_baseline_storey_shear_y = np.full_like(plot_generation, baseline_storey_shear_y_plot)
+    plot_baseline_acc_x = np.full_like(plot_generation, baseline_acc_x_plot)
+    plot_baseline_acc_y = np.full_like(plot_generation, baseline_acc_y_plot)
+
+    # Update plots
+    plot_line_fitness_max.set_data(plot_generation, plot_fitness_max)
+    plot_line_fitness_average.set_data(plot_generation, plot_fitness_average)
+    plot_line_fitness_std.set_data(plot_generation, plot_fitness_std)
+    plot_line_solution_unique_density.set_data(plot_generation, plot_solution_unique_density)
+    plot_line_population_entropy.set_data(plot_generation, plot_population_entropy)
+    plot_line_runtime.set_data(plot_generation, plot_runtime)
+    plot_line_drift_mean_x.set_data(plot_generation, plot_drift_mean_x)
+    plot_line_drift_mean_y.set_data(plot_generation, plot_drift_mean_y)
+    plot_line_drift_max_x.set_data(plot_generation, plot_drift_max_x)
+    plot_line_drift_max_y.set_data(plot_generation, plot_drift_max_y)
+    plot_line_storey_shear_x.set_data(plot_generation, plot_storey_shear_x)
+    plot_line_storey_shear_y.set_data(plot_generation, plot_storey_shear_y)
+    plot_line_acc_x.set_data(plot_generation, plot_acc_x)
+    plot_line_acc_y.set_data(plot_generation, plot_acc_y)
+
+    plot_line_baseline_drift.set_data(plot_generation, plot_baseline_drift)
+    plot_line_baseline_drift_x.set_data(plot_generation, plot_baseline_drift_x)
+    plot_line_baseline_drift_y.set_data(plot_generation, plot_baseline_drift_y)
+    plot_line_baseline_storey_shear_x.set_data(plot_generation, plot_baseline_storey_shear_x)
+    plot_line_baseline_storey_shear_y.set_data(plot_generation, plot_baseline_storey_shear_y)
+    plot_line_baseline_acc_x.set_data(plot_generation, plot_baseline_acc_x)
+    plot_line_baseline_acc_y.set_data(plot_generation, plot_baseline_acc_y)
+
+    plot_line_hamming_distance.set_data(plot_generation, plot_hamming_distance)
+    plot_line_selection_pressure_average.set_data(plot_generation, plot_selection_pressure_average)
+    plot_line_selection_pressure_max.set_data(plot_generation, plot_selection_pressure_max)
+
+    plot_line_generation_damper_average.set_data(plot_generation, plot_generation_damper_average)
+    plot_line_improvement_magnitude_ave.set_data(plot_generation, plot_improvement_magnitude_ave)
+    plot_line_improvement_magnitude_max.set_data(plot_generation, plot_improvement_magnitude_max)
+    plot_line_generation_damper_average_x.set_data(plot_generation, plot_generation_damper_average_x)
+    plot_line_generation_damper_average_y.set_data(plot_generation, plot_generation_damper_average_y)
+
+    # Update limits dynamically
+    ax1.set_xlim(0, running_generation)
+    ax1.set_ylim(0.9 * min(plot_fitness_average), max(plot_fitness_max) * 1.1)
+
+    ax2.set_xlim(0, running_generation)
+    ax2.set_ylim(0, 1.1 * max(max(plot_drift_max_x), max(plot_drift_max_y), baseline_drift_x_plot, baseline_drift_y_plot))
+
+    ax3.set_xlim(0, running_generation)
+    ax3.set_ylim(0, 1.1 * max(max(plot_drift_max_x), max(plot_drift_max_y)))
+
+    ax4.set_xlim(0, running_generation)
+    ax4.set_ylim(0, max(plot_fitness_std) * 1.1)
+
+    ax5.set_xlim(0, running_generation)
+    ax5.set_ylim(0, 1.1 * max(max(plot_storey_shear_x), max(plot_storey_shear_y), baseline_storey_shear_x_plot, baseline_storey_shear_y_plot))
+
+    ax6.set_xlim(0, running_generation)
+    ax6.set_ylim(0, 1.1 * max(max(plot_acc_x), max(plot_acc_y), baseline_acc_x_plot, baseline_acc_y_plot))
+
+    ax7.set_xlim(0, running_generation)
+    ax7.set_ylim(0, 1.1 * max(plot_solution_unique_density))
+
+    ax8.set_xlim(0, running_generation)
+    ax8.set_ylim(0, 1.1 * max(max(plot_selection_pressure_average), max(plot_selection_pressure_max)))
+
+    ax9.set_xlim(0, running_generation)
+    ax9.set_ylim(0, 1.1 * max(max(plot_hamming_distance), max(plot_population_entropy)))
+
+    ax10.set_xlim(0, running_generation)
+    ax10.set_ylim(0, 1.1 * max(plot_generation_damper_average))
+
+    ax11.set_xlim(0, running_generation)
+    ax11.set_ylim(1.1 * min(min(plot_improvement_magnitude_ave),min(plot_improvement_magnitude_max), 0), 1.1 * max(max(plot_improvement_magnitude_ave),max(plot_improvement_magnitude_max),0.1))
+
+    ax12.set_xlim(0, running_generation)
+    ax12.set_ylim(0, 1.1 * max(plot_runtime))
+
+    # Refresh single figure
+    fig.canvas.draw()
+    fig.canvas.flush_events()
+    plt.pause(0.01)
+
+    # CREATE FIGURE ------------------------------------------------------------------------------------------------------------------------------------------------
+    fig2, ax13 = plt.subplots(figsize=(65, 45))  # explicitly create a new figure
+
+    ax13 = sns.heatmap(
+        #np.flipud(gene_heat_map),
+        gene_heat_map,
+        cmap=custom_cmap,
+        vmin=0, vmax=1,
+        cbar_kws={'label': 'Gene Heat Map'},
+        linewidths=0.0
+    )
+
+    cbar = ax13.collections[0].colorbar
+    cbar.ax.tick_params(labelsize=90)  # tick label size (numbers)
+    cbar.set_label("Gene Heat Map", fontsize=250)  # colorbar title size
+
+    # Titles and axis labels for heatmap
+    ax13.set_title("Gene Frequency Heatmap", fontsize=300, pad=60)
+    ax13.set_xlabel("Bit Position (Gene Index)", fontsize=180)
+    ax13.set_ylabel("Generation", fontsize=180)
+
+    # X-axis ticks (reduce clutter)
+    x_tick_step = 10
+    ax13.set_xticks(np.arange(0.5, bit_length, x_tick_step))
+    ax13.set_xticklabels([str(i) for i in range(1, bit_length+1, x_tick_step)], rotation=0, fontsize=60)
+
+    # Y-axis ticks: generation labels increasing upward
+    y_tick_step = 10
+    yticks = np.arange(0.5, generations + 1.5, y_tick_step)
+    ax13.set_yticks(yticks)
+    ax13.set_yticklabels([f"Gen {i}" for i in range(0, generations+1, y_tick_step)],
+                         rotation=0, fontsize=60)
+    ax13.invert_yaxis()
+
+    # Improve overall visual clarity
+    ax13.tick_params(length=0)
+    plt.tight_layout()
+
+    # Save figure only (no show)
+    save_location_heatmap = r"D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR\STRUCTURAL MODELS\SAVE FILES\HEAT MAP"
+    # Create directory if it does not exist
+    os.makedirs(save_location_heatmap, exist_ok=True)
+
+    gene_heat_map_image_filename = os.path.join(save_location_heatmap, f"Gene_Heatmap_Gen{i:03d}.png")
+    fig2.savefig(gene_heat_map_image_filename, dpi=600, bbox_inches="tight")
+    plt.close(fig2)  # prevent memory leak and avoid overlapping plots
+
+plt.ioff()
+plt.close(fig)
+
+
+
+##########################################################################################################################################
+# Final plots in PyCharm SciView ---------------------------------------------------------------------------------------------------------
+
+matplotlib.use("module://backend_interagg")
+importlib.reload(plt)
+
+plt.rcParams.update({
+    "font.family": "Arial",
+    "axes.facecolor": "#cfd3d9",
+    "figure.facecolor": "#edf0f4",
+    "axes.edgecolor": "none",
+    "grid.color": "white",
+    "grid.linestyle": "-",
+    "grid.linewidth": 1.2,
+    "grid.alpha": 1.0
+})
+
+
+# Final plots saved as image file -------------------------------------------------------------------------------------------------------------
+
+save_location = r"D:\SCHOOL\SMALL SCALE PROBLEM\ETABS\IRREGULAR\STRUCTURAL MODELS\SAVE FILES\GRAPHS"
+os.makedirs(save_location, exist_ok=True)
+
+plot_fitness_filename = "Generation vs Fitness.png"
+full_path_fitness = os.path.join(save_location, plot_fitness_filename)
+final_plot_cropped(plot_generation, [plot_fitness_max, plot_fitness_average], ["Best Fitness", "Average Fitness"], ["purple", "teal"],
+           ["o", "o"], "Generation vs Fitness", "Fitness", full_path_fitness)
+
+plot_drift_mean_filename = "Generation vs Mean Transient Drift.png"
+full_path_drift_mean = os.path.join(save_location, plot_drift_mean_filename)
+final_plot(plot_generation, [plot_drift_mean_x, plot_drift_mean_y, plot_baseline_drift, plot_baseline_drift_x, plot_baseline_drift_y],
+           ["Drift X", "Drift Y", "Allowable Drift", "Baseline Drift X", "Baseline Drift Y"],
+           ["blue", "red", "gray", "cornflowerblue", "lightcoral"], ["o", "o", None, None, None],"Generation vs Drift", "Mean Transient Drift", full_path_drift_mean)
+
+plot_drift_max_filename = "Generation vs Max Transient Drift.png"
+full_path_drift_max = os.path.join(save_location, plot_drift_max_filename)
+final_plot(plot_generation, [plot_drift_max_x, plot_drift_max_y], ["Drift X", "Drift Y"], ["blue", "red"], ["o", "o"],
+           "Generation vs Drift", "Max Transient Drift", full_path_drift_max)
+
+plot_fitness_std_filename = "Generation vs Standard Deviation of Fitness.png"
+full_path_fitness_std = os.path.join(save_location, plot_fitness_std_filename)
+final_plot(plot_generation, [plot_fitness_std], ["Standard Deviation of Fitness"], ["orange"], ["o"],
+           "Generation vs Standard Deviation of Fitness", "Standard Deviation of Population Fitness", full_path_fitness_std)
+
+plot_storey_shear_filename = "Generation vs Base Shear.png"
+full_path_storey_shear = os.path.join(save_location, plot_storey_shear_filename)
+final_plot(plot_generation, [plot_storey_shear_x, plot_storey_shear_y, plot_baseline_storey_shear_x, plot_baseline_storey_shear_y],
+                             ["Base Shear X", "Base Shear Y", "Baseline Base Shear X", "Baseline Base Shear Y"], ["blue", "red", "cornflowerblue", "lightcoral"],
+           ["o", "o", None, None], "Generation vs Base Shear", "Base Shear (kN)", full_path_storey_shear)
+
+
+plot_acc_filename = "Generation vs Acceleration.png"
+full_path_acc = os.path.join(save_location, plot_acc_filename)
+final_plot(plot_generation, [plot_acc_x, plot_acc_y, plot_baseline_acc_x, plot_baseline_acc_y], ["Acceleration X", "Acceleration Y", "Baseline Acceleration X", "Baseline Acceleration Y"],
+           ["blue", "red", "cornflowerblue", "lightcoral"], ["o", "o", None, None], "Generation vs Acceleration", "Acceleration (mm/s^2)", full_path_acc)
+
+
+plot_uniqueness_filename = "Generation vs Population Uniqueness.png"
+full_path_uniqueness = os.path.join(save_location, plot_uniqueness_filename)
+final_plot_cropped(plot_generation, [plot_solution_unique_density], ["Uniqueness Density"], ["green"], ["o"],
+           "Generation vs Population Uniqueness", "Uniqueness Density", full_path_uniqueness)
+
+plot_selection_pressure_filename = "Generation vs Selection Pressure.png"
+full_path_selection_pressure = os.path.join(save_location, plot_selection_pressure_filename)
+final_plot_cropped(plot_generation, [plot_selection_pressure_max, plot_selection_pressure_average], ["Sel. Pres. vs Max", "Sel. Pres. vs Average"], ["purple", "teal"],
+           ["o", "o"], "Generation vs Selection Pressure", "Selection Pressure", full_path_selection_pressure)
+
+plot_hamming_distance_filename = "Generation vs Hamming Distance & Entropy.png"
+full_path_hamming_distance = os.path.join(save_location, plot_hamming_distance_filename)
+final_plot_cropped(plot_generation, [plot_hamming_distance, plot_population_entropy], ["Hamming Distance", "Entropy"], ["firebrick", "goldenrod"],
+           ["o", "o"], "Generation vs Hamming Distance & Entropy", "Hamming Distance / Entropy", full_path_hamming_distance)
+
+plot_generation_damper_average_filename = "Generation vs Average Damper Quantity.png"
+full_path_damper_average = os.path.join(save_location, plot_generation_damper_average_filename)
+final_plot(plot_generation, [plot_generation_damper_average_x, plot_generation_damper_average_y, plot_generation_damper_average], ["X-Dir", "Y-Dir", "Total"], ["blue", "red", "blueviolet"],
+           ["o", "o", "o"], "Generation vs Average Damper Quantity", "Damper Quantity", full_path_damper_average)
+
+plot_improvement_magnitude_filename = "Generation vs Relative Offspring Fitness.png"
+full_path_improvement_magnitude = os.path.join(save_location, plot_improvement_magnitude_filename)
+final_plot(plot_generation, [plot_improvement_magnitude_max, plot_improvement_magnitude_ave], ["ROF vs Max Parent Fitness", "ROF vs Average Parent Fitness"], ["purple", "teal"],
+           ["o", "o"], "Generation vs Relative Offspring Fitness", "Fitness Difference (%)", full_path_improvement_magnitude)
+
+plot_runtime_filename = "Generation vs Runtime.png"
+full_path_runtime = os.path.join(save_location, plot_runtime_filename)
+final_plot(plot_generation, [plot_runtime], ["Analysis Time"], ["brown"], ["o"],
+           "Generation vs Analysis Time", "Analysis Time (sec)", full_path_runtime)
+
+gene_heat_map_filename = "Generation vs Gene Heat Map.png"
+full_path_gene_heat_map = os.path.join(save_location, gene_heat_map_filename)
+
+
+end = time.time()
+total_time = end - start
+print(f"Total time: {total_time:.2f}")
